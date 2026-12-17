@@ -1,0 +1,269 @@
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AeroModule
+import com.example.data.BoostModule
+import com.example.data.ChassisType
+import com.example.data.CustomBuild
+import com.example.data.DriveMode
+import com.example.data.PlayerProfile
+import com.example.data.RaceRun
+import com.example.data.SuspensionKit
+import com.example.data.TrackType
+import com.example.data.UiState
+import com.example.data.UpgradePart
+import com.example.data.WheelType
+import com.example.data.local.LocalGameRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class GarageDashboardData(
+    val profile: PlayerProfile,
+    val builds: List<CustomBuild>,
+    val recentRuns: List<RaceRun>
+) {
+    val activeBuild: CustomBuild
+        get() = builds.firstOrNull { it.id == profile.selectedBuildId }
+            ?: builds.firstOrNull()
+            ?: CustomBuild()
+
+    val activeTrackType: TrackType
+        get() = TrackType.fromId(profile.selectedTrackId)
+}
+
+class GarageViewModel(
+    private val repository: LocalGameRepository
+) : ViewModel() {
+
+    private val _actionMessage = MutableStateFlow<String?>(null)
+    val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureInitialized()
+        }
+    }
+
+    val dashboardState: StateFlow<UiState<GarageDashboardData>> = combine(
+        repository.observeProfile(),
+        repository.observeBuilds(),
+        repository.observeRecentRuns()
+    ) { profile, builds, runs ->
+        if (profile == null || builds.isEmpty()) {
+            UiState.Loading
+        } else {
+            UiState.Success(
+                GarageDashboardData(
+                    profile = profile,
+                    builds = builds,
+                    recentRuns = runs
+                )
+            )
+        }
+    }.catch { error ->
+        emit(UiState.Error(error.localizedMessage ?: "Failed to load local garage"))
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = UiState.Loading
+    )
+
+    fun clearMessage() {
+        _actionMessage.value = null
+    }
+
+    fun selectBuild(buildId: Long) {
+        viewModelScope.launch {
+            repository.selectBuild(buildId)
+        }
+    }
+
+    fun createNewBuild(name: String, template: CustomBuild) {
+        viewModelScope.launch {
+            repository.createNewBuild(name, template)
+            _actionMessage.value = "Created new custom vehicle!"
+        }
+    }
+
+    fun deleteBuild(buildId: Long) {
+        viewModelScope.launch {
+            val deleted = repository.deleteBuild(buildId)
+            if (!deleted) {
+                _actionMessage.value = "Keep at least one vehicle in your garage"
+            }
+        }
+    }
+
+    fun upgradePart(profile: PlayerProfile, build: CustomBuild, part: UpgradePart) {
+        val currentLvl = build.levelOf(part)
+        if (currentLvl >= 10) {
+            _actionMessage.value = "${part.label} is already MAX!"
+            return
+        }
+        val cost = part.costForNextLevel(currentLvl)
+        if (profile.coins < cost) {
+            _actionMessage.value = "Need ${cost - profile.coins} more coins for ${part.label} Lv.${currentLvl + 1}"
+            return
+        }
+        viewModelScope.launch {
+            val newLevel = repository.upgradePart(build.id, part)
+            if (newLevel != null) {
+                _actionMessage.value = "${part.label} upgraded to Lv.$newLevel!"
+            }
+        }
+    }
+
+    fun selectOrUnlockChassis(profile: PlayerProfile, build: CustomBuild, chassis: ChassisType) {
+        viewModelScope.launch {
+            if (chassis.id in profile.unlockedChassis) {
+                repository.updateBuildConfiguration(build.copy(chassisId = chassis.id))
+            } else {
+                if (profile.coins < chassis.unlockCost) {
+                    _actionMessage.value = "Need ${chassis.unlockCost - profile.coins} more coins for ${chassis.displayName}"
+                    return@launch
+                }
+                if (repository.unlockChassis(chassis)) {
+                    repository.updateBuildConfiguration(build.copy(chassisId = chassis.id))
+                    _actionMessage.value = "${chassis.displayName} chassis unlocked!"
+                }
+            }
+        }
+    }
+
+    fun selectOrUnlockWheel(profile: PlayerProfile, build: CustomBuild, wheel: WheelType) {
+        viewModelScope.launch {
+            if (wheel.id in profile.unlockedWheels) {
+                repository.updateBuildConfiguration(build.copy(wheelId = wheel.id))
+            } else {
+                if (profile.coins < wheel.unlockCost) {
+                    _actionMessage.value = "Need ${wheel.unlockCost - profile.coins} more coins for ${wheel.displayName}"
+                    return@launch
+                }
+                if (repository.unlockWheel(wheel)) {
+                    repository.updateBuildConfiguration(build.copy(wheelId = wheel.id))
+                    _actionMessage.value = "${wheel.displayName} wheels unlocked!"
+                }
+            }
+        }
+    }
+
+    fun selectOrUnlockDriveMode(profile: PlayerProfile, build: CustomBuild, mode: DriveMode) {
+        val key = "drive:${mode.id}"
+        viewModelScope.launch {
+            if (key in profile.unlockedModules || mode.unlockCost == 0L) {
+                repository.updateBuildConfiguration(build.copy(driveModeId = mode.id))
+            } else {
+                if (profile.coins < mode.unlockCost) {
+                    _actionMessage.value = "Need ${mode.unlockCost - profile.coins} more coins for ${mode.displayName}"
+                    return@launch
+                }
+                if (repository.unlockModule(key, mode.unlockCost)) {
+                    repository.updateBuildConfiguration(build.copy(driveModeId = mode.id))
+                    _actionMessage.value = "${mode.displayName} unlocked!"
+                }
+            }
+        }
+    }
+
+    fun selectOrUnlockAero(profile: PlayerProfile, build: CustomBuild, aero: AeroModule) {
+        val key = "aero:${aero.id}"
+        viewModelScope.launch {
+            if (key in profile.unlockedModules || aero.unlockCost == 0L) {
+                repository.updateBuildConfiguration(build.copy(aeroId = aero.id))
+            } else {
+                if (profile.coins < aero.unlockCost) {
+                    _actionMessage.value = "Need ${aero.unlockCost - profile.coins} more coins for ${aero.displayName}"
+                    return@launch
+                }
+                if (repository.unlockModule(key, aero.unlockCost)) {
+                    repository.updateBuildConfiguration(build.copy(aeroId = aero.id))
+                    _actionMessage.value = "${aero.displayName} unlocked!"
+                }
+            }
+        }
+    }
+
+    fun selectOrUnlockSuspensionKit(profile: PlayerProfile, build: CustomBuild, kit: SuspensionKit) {
+        val key = "susp:${kit.id}"
+        viewModelScope.launch {
+            if (key in profile.unlockedModules || kit.unlockCost == 0L) {
+                repository.updateBuildConfiguration(build.copy(suspensionKitId = kit.id))
+            } else {
+                if (profile.coins < kit.unlockCost) {
+                    _actionMessage.value = "Need ${kit.unlockCost - profile.coins} more coins for ${kit.displayName}"
+                    return@launch
+                }
+                if (repository.unlockModule(key, kit.unlockCost)) {
+                    repository.updateBuildConfiguration(build.copy(suspensionKitId = kit.id))
+                    _actionMessage.value = "${kit.displayName} unlocked!"
+                }
+            }
+        }
+    }
+
+    fun selectOrUnlockBoostMod(profile: PlayerProfile, build: CustomBuild, boost: BoostModule) {
+        val key = "boost:${boost.id}"
+        viewModelScope.launch {
+            if (key in profile.unlockedModules || boost.unlockCost == 0L) {
+                repository.updateBuildConfiguration(build.copy(boostModId = boost.id))
+            } else {
+                if (profile.coins < boost.unlockCost) {
+                    _actionMessage.value = "Need ${boost.unlockCost - profile.coins} more coins for ${boost.displayName}"
+                    return@launch
+                }
+                if (repository.unlockModule(key, boost.unlockCost)) {
+                    repository.updateBuildConfiguration(build.copy(boostModId = boost.id))
+                    _actionMessage.value = "${boost.displayName} unlocked!"
+                }
+            }
+        }
+    }
+
+    fun updatePaint(build: CustomBuild, paintHex: String) {
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(build.copy(paintHex = paintHex))
+        }
+    }
+
+    fun selectOrUnlockTrack(profile: PlayerProfile, track: TrackType) {
+        viewModelScope.launch {
+            if (track.id !in profile.unlockedTracks && profile.coins < track.unlockCost) {
+                _actionMessage.value = "Need ${track.unlockCost - profile.coins} more coins to unlock ${track.displayName}"
+                return@launch
+            }
+            val wasLocked = track.id !in profile.unlockedTracks
+            if (repository.selectOrUnlockTrack(track) && wasLocked) {
+                _actionMessage.value = "${track.displayName} unlocked!"
+            }
+        }
+    }
+
+    fun saveRaceRun(
+        build: CustomBuild,
+        track: TrackType,
+        distanceMeters: Long,
+        coinsEarned: Long,
+        airTimeBonus: Long,
+        flipsCount: Int,
+        endReason: String
+    ) {
+        viewModelScope.launch {
+            repository.recordRaceResult(
+                build = build,
+                track = track,
+                distanceMeters = distanceMeters,
+                coinsEarned = coinsEarned,
+                airTimeBonus = airTimeBonus,
+                flipsCount = flipsCount,
+                endReason = endReason
+            )
+        }
+    }
+}

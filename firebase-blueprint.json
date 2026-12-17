@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Authenticated player's garage currency, unlocked vehicles/tracks, and distance records.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "driverName": { "type": "string", "description": "Display name of the driver." },
+        "coins": { "type": "integer", "description": "Available coin balance for upgrades and unlocks." },
+        "totalDistanceMeters": { "type": "integer", "description": "Cumulative distance driven across all runs." },
+        "totalCoinsEarned": { "type": "integer", "description": "Cumulative coins earned across all runs." },
+        "bestDistanceCountryside": { "type": "integer", "description": "Best distance in meters on Countryside." },
+        "bestDistanceCanyon": { "type": "integer", "description": "Best distance in meters on Red Rock Canyon." },
+        "bestDistanceArctic": { "type": "integer", "description": "Best distance in meters on Arctic Glacier." },
+        "bestDistanceMoon": { "type": "integer", "description": "Best distance in meters on Lunar Crater." },
+        "selectedVehicleId": { "type": "string", "enum": ["buggy", "monster", "rally", "lunar"] },
+        "selectedTrackId": { "type": "string", "enum": ["countryside", "canyon", "arctic", "moon"] },
+        "unlockedVehicles": { "type": "array", "description": "List of unlocked vehicle IDs." },
+        "unlockedTracks": { "type": "array", "description": "List of unlocked track IDs." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "driverName",
+        "coins",
+        "totalDistanceMeters",
+        "totalCoinsEarned",
+        "bestDistanceCountryside",
+        "bestDistanceCanyon",
+        "bestDistanceArctic",
+        "bestDistanceMoon",
+        "selectedVehicleId",
+        "selectedTrackId",
+        "unlockedVehicles",
+        "unlockedTracks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VehicleConfig": {
+      "title": "VehicleConfig",
+      "description": "Upgrade levels and custom visual parts for a specific vehicle owned by the player.",
+      "type": "object",
+      "properties": {
+        "vehicleId": { "type": "string", "enum": ["buggy", "monster", "rally", "lunar"] },
+        "engineLevel": { "type": "integer", "description": "Engine upgrade level 1..10." },
+        "suspensionLevel": { "type": "integer", "description": "Suspension upgrade level 1..10." },
+        "tiresLevel": { "type": "integer", "description": "Tires upgrade level 1..10." },
+        "fuelTankLevel": { "type": "integer", "description": "Fuel tank upgrade level 1..10." },
+        "nitroLevel": { "type": "integer", "description": "Turbo nitro upgrade level 1..10." },
+        "paintHex": { "type": "string", "description": "Custom body paint color hex string." },
+        "wheelStyle": { "type": "string", "enum": ["classic", "offroad", "chrome", "neon"] },
+        "spoilerEquipped": { "type": "boolean", "description": "Whether custom aero spoiler is equipped." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "vehicleId",
+        "engineLevel",
+        "suspensionLevel",
+        "tiresLevel",
+        "fuelTankLevel",
+        "nitroLevel",
+        "paintHex",
+        "wheelStyle",
+        "spoilerEquipped",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaceRun": {
+      "title": "RaceRun",
+      "description": "Immutable record of a completed hill climb run.",
+      "type": "object",
+      "properties": {
+        "vehicleId": { "type": "string", "enum": ["buggy", "monster", "rally", "lunar"] },
+        "trackId": { "type": "string", "enum": ["countryside", "canyon", "arctic", "moon"] },
+        "distanceMeters": { "type": "integer", "description": "Distance reached in meters." },
+        "coinsCollected": { "type": "integer", "description": "Total coins earned in this run." },
+        "airTimeBonus": { "type": "integer", "description": "Bonus coins from air time." },
+        "flipsCount": { "type": "integer", "description": "Number of full flips completed." },
+        "endReason": { "type": "string", "enum": ["out_of_fuel", "flipped", "retired"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "vehicleId",
+        "trackId",
+        "distanceMeters",
+        "coinsCollected",
+        "airTimeBonus",
+        "flipsCount",
+        "endReason",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Player garage profile, coin balance, and track records."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/VehicleConfig" },
+      "description": "Custom vehicle upgrade levels and visual parts."
+    },
+    "/users/{userId}/runs/{runId}": {
+      "schema": { "$ref": "#/entities/RaceRun" },
+      "description": "History of completed hill climb runs."
+    }
+  }
+}

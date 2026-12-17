@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Hill Rush</string>
+    <string name="race_now">RACE NOW</string>
+    <string name="garage_title">GARAGE</string>
+    <string name="tracks_title">TRACKS</string>
+    <string name="history_title">RUN LOG</string>
+    <string name="brake_label">BRAKE</string>
+    <string name="gas_label">GAS</string>
+    <string name="nitro_label">NITRO</string>
+    <string name="cd_pause_race">Pause race</string>
+    <string name="cd_fuel_gauge">Fuel gauge</string>
+    <string name="cd_coin_balance">Coin balance</string>
+</resources>

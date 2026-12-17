@@ -1,0 +1,168 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidVehicleId(v) {
+      return v is string && v in ['buggy', 'monster', 'rally', 'lunar'];
+    }
+
+    function isValidTrackId(t) {
+      return t is string && t in ['countryside', 'canyon', 'arctic', 'moon'];
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 40 &&
+             data.coins is int && data.coins >= 0 && data.coins <= 100000000 &&
+             data.totalDistanceMeters is int && data.totalDistanceMeters >= 0 && data.totalDistanceMeters <= 100000000 &&
+             data.totalCoinsEarned is int && data.totalCoinsEarned >= 0 && data.totalCoinsEarned <= 100000000 &&
+             data.bestDistanceCountryside is int && data.bestDistanceCountryside >= 0 && data.bestDistanceCountryside <= 1000000 &&
+             data.bestDistanceCanyon is int && data.bestDistanceCanyon >= 0 && data.bestDistanceCanyon <= 1000000 &&
+             data.bestDistanceArctic is int && data.bestDistanceArctic >= 0 && data.bestDistanceArctic <= 1000000 &&
+             data.bestDistanceMoon is int && data.bestDistanceMoon >= 0 && data.bestDistanceMoon <= 1000000 &&
+             isValidVehicleId(data.selectedVehicleId) &&
+             isValidTrackId(data.selectedTrackId) &&
+             data.unlockedVehicles is list && data.unlockedVehicles.size() >= 1 && data.unlockedVehicles.size() <= 8 &&
+             data.unlockedVehicles[0] is string &&
+             data.unlockedTracks is list && data.unlockedTracks.size() >= 1 && data.unlockedTracks.size() <= 8 &&
+             data.unlockedTracks[0] is string &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVehicleConfig(data, pathVehicleId) {
+      return isValidVehicleId(data.vehicleId) &&
+             data.vehicleId == pathVehicleId &&
+             data.engineLevel is int && data.engineLevel >= 1 && data.engineLevel <= 10 &&
+             data.suspensionLevel is int && data.suspensionLevel >= 1 && data.suspensionLevel <= 10 &&
+             data.tiresLevel is int && data.tiresLevel >= 1 && data.tiresLevel <= 10 &&
+             data.fuelTankLevel is int && data.fuelTankLevel >= 1 && data.fuelTankLevel <= 10 &&
+             data.nitroLevel is int && data.nitroLevel >= 1 && data.nitroLevel <= 10 &&
+             data.paintHex is string && data.paintHex.size() >= 4 && data.paintHex.size() <= 10 &&
+             data.paintHex.matches('^#[0-9A-Fa-f]{6}$') &&
+             data.wheelStyle is string && data.wheelStyle in ['classic', 'offroad', 'chrome', 'neon'] &&
+             data.spoilerEquipped is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRaceRun(data) {
+      return isValidVehicleId(data.vehicleId) &&
+             isValidTrackId(data.trackId) &&
+             data.distanceMeters is int && data.distanceMeters >= 0 && data.distanceMeters <= 1000000 &&
+             data.coinsCollected is int && data.coinsCollected >= 0 && data.coinsCollected <= 1000000 &&
+             data.airTimeBonus is int && data.airTimeBonus >= 0 && data.airTimeBonus <= 100000 &&
+             data.flipsCount is int && data.flipsCount >= 0 && data.flipsCount <= 1000 &&
+             data.endReason is string && data.endReason in ['out_of_fuel', 'flipped', 'retired'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'driverName', 'coins', 'totalDistanceMeters', 'totalCoinsEarned',
+                         'bestDistanceCountryside', 'bestDistanceCanyon', 'bestDistanceArctic', 'bestDistanceMoon',
+                         'selectedVehicleId', 'selectedTrackId', 'unlockedVehicles', 'unlockedTracks',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'driverName', 'coins', 'totalDistanceMeters', 'totalCoinsEarned',
+                         'bestDistanceCountryside', 'bestDistanceCanyon', 'bestDistanceArctic', 'bestDistanceMoon',
+                         'selectedVehicleId', 'selectedTrackId', 'unlockedVehicles', 'unlockedTracks',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPlayerProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidPlayerProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'driverName', 'coins', 'totalDistanceMeters', 'totalCoinsEarned',
+                         'bestDistanceCountryside', 'bestDistanceCanyon', 'bestDistanceArctic', 'bestDistanceMoon',
+                         'selectedVehicleId', 'selectedTrackId', 'unlockedVehicles', 'unlockedTracks',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if false;
+
+      match /vehicles/{vehicleId} {
+        allow get: if isSignedIn() && request.auth.uid == userId && isValidId(vehicleId);
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(vehicleId) &&
+                         incoming().keys().hasAll([
+                           'vehicleId', 'engineLevel', 'suspensionLevel', 'tiresLevel', 'fuelTankLevel',
+                           'nitroLevel', 'paintHex', 'wheelStyle', 'spoilerEquipped', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'vehicleId', 'engineLevel', 'suspensionLevel', 'tiresLevel', 'fuelTankLevel',
+                           'nitroLevel', 'paintHex', 'wheelStyle', 'spoilerEquipped', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVehicleConfig(incoming(), vehicleId);
+
+        allow update: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(vehicleId) &&
+                         incoming().vehicleId == existing().vehicleId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidVehicleConfig(incoming(), vehicleId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'engineLevel', 'suspensionLevel', 'tiresLevel', 'fuelTankLevel',
+                           'nitroLevel', 'paintHex', 'wheelStyle', 'spoilerEquipped', 'updatedAt'
+                         ]);
+
+        allow delete: if false;
+      }
+
+      match /runs/{runId} {
+        allow get: if isSignedIn() && request.auth.uid == userId && isValidId(runId);
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(runId) &&
+                         incoming().keys().hasAll([
+                           'vehicleId', 'trackId', 'distanceMeters', 'coinsCollected',
+                           'airTimeBonus', 'flipsCount', 'endReason', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'vehicleId', 'trackId', 'distanceMeters', 'coinsCollected',
+                           'airTimeBonus', 'flipsCount', 'endReason', 'createdAt'
+                         ]) &&
+                         isValidRaceRun(incoming());
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}
