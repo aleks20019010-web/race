@@ -1,11 +1,13 @@
 package com.example.engine3d
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import com.example.data.TrackType
+import com.example.game.SurfaceZoneType
 import com.example.game.TerrainEngine
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.sin
 
 object WorldMesh3D {
@@ -15,21 +17,15 @@ object WorldMesh3D {
     private const val Z_MEADOW_MID = -7.6f
     private const val Z_MEADOW_FAR = -15.5f
 
-    /**
-     * Exact ground elevation at any back-landscape (x, z) coordinate behind the road (z <= -Z_SHOULDER),
-     * ensuring houses, trees, fences, and rocks sit solidly embedded in the terrain with zero floating.
-     */
     private fun backTerrainHeightAt(terrain: TerrainEngine, x: Float, z: Float): Float {
-        val roadY = terrain.heightAt(x)
+        val roadY = terrain.solidTerrainHeightAt(x)
         if (z >= -Z_SHOULDER) return roadY
         val distFromShoulder = (-Z_SHOULDER - z).coerceAtLeast(0f)
         return if (distFromShoulder <= 5.35f) {
-            // Nearly level, gently rolling roadside meadow/yard shelf
             val t = distFromShoulder / 5.35f
             val microUndulation = sin(x * 0.11f + z * 0.4f) * 0.22f * t
             roadY + 0.08f + microUndulation + t * 0.35f
         } else {
-            // Rising hillside embankment behind the meadow shelf
             val extra = distFromShoulder - 5.35f
             val hillRise = extra * 0.36f + sin(x * 0.075f) * 1.15f + cos(x * 0.032f) * 1.35f
             roadY + 0.43f + hillRise
@@ -38,6 +34,9 @@ object WorldMesh3D {
 
     fun buildTrackChunk(
         mesh: MeshBuffer,
+        shadowMesh: MeshBuffer,
+        liquidMesh: MeshBuffer,
+        animatedAnchors: MutableList<AnimatedPropAnchor>,
         terrain: TerrainEngine,
         trackType: TrackType,
         fromX: Float,
@@ -45,8 +44,11 @@ object WorldMesh3D {
         bestDistance: Long
     ) {
         mesh.clear()
-        val step = 0.75f
+        shadowMesh.clear()
+        liquidMesh.clear()
+        animatedAnchors.clear()
 
+        val step = 0.75f
         val shoulderColor = trackType.groundCap
         val meadowColor = when (trackType) {
             TrackType.COUNTRYSIDE -> Color(0xFF2F9E44)
@@ -99,43 +101,50 @@ object WorldMesh3D {
         )
 
         var x0 = fromX
+        var y0 = terrain.solidTerrainHeightAt(x0)
         var s0 = terrain.sampleAt(x0)
 
         while (x0 < toX) {
             val x1 = x0 + step
+            val y1 = terrain.solidTerrainHeightAt(x1)
             val s1 = terrain.sampleAt(x1)
-            val y0 = s0.height
-            val y1 = s1.height
+            val midX = (x0 + x1) * 0.5f
+            val inBridge = terrain.bridgeAt(midX) != null
 
-            // 1. Center drivable road surface
             val rr = roadCenterColor.red; val rg = roadCenterColor.green; val rb = roadCenterColor.blue
-            mesh.addVertex(x0, y0, Z_ROAD, s0.normalX, s0.normalY, 0f, rr, rg, rb, 0f)
-            mesh.addVertex(x1, y1, Z_ROAD, s1.normalX, s1.normalY, 0f, rr, rg, rb, 0f)
-            mesh.addVertex(x1, y1, -Z_ROAD, s1.normalX, s1.normalY, 0f, rr, rg, rb, 0f)
-            mesh.addVertex(x0, y0, Z_ROAD, s0.normalX, s0.normalY, 0f, rr, rg, rb, 0f)
-            mesh.addVertex(x1, y1, -Z_ROAD, s1.normalX, s1.normalY, 0f, rr, rg, rb, 0f)
-            mesh.addVertex(x0, y0, -Z_ROAD, s0.normalX, s0.normalY, 0f, rr, rg, rb, 0f)
+            val activeRoadColorR = if (inBridge) soilColor.red * 0.65f else rr
+            val activeRoadColorG = if (inBridge) soilColor.green * 0.65f else rg
+            val activeRoadColorB = if (inBridge) soilColor.blue * 0.65f else rb
+            val n0x = if (inBridge) 0f else s0.normalX
+            val n0y = if (inBridge) 1f else s0.normalY
+            val n1x = if (inBridge) 0f else s1.normalX
+            val n1y = if (inBridge) 1f else s1.normalY
 
-            // 2. Road shoulders
+            mesh.addVertex(x0, y0, Z_ROAD, n0x, n0y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+            mesh.addVertex(x1, y1, Z_ROAD, n1x, n1y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+            mesh.addVertex(x1, y1, -Z_ROAD, n1x, n1y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+            mesh.addVertex(x0, y0, Z_ROAD, n0x, n0y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+            mesh.addVertex(x1, y1, -Z_ROAD, n1x, n1y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+            mesh.addVertex(x0, y0, -Z_ROAD, n0x, n0y, 0f, activeRoadColorR, activeRoadColorG, activeRoadColorB, 0f)
+
             val sr = shoulderColor.red; val sg = shoulderColor.green; val sb = shoulderColor.blue
             val shoulderEmissive = if (trackType == TrackType.VOLCANO) 0.22f else 0f
-            mesh.addVertex(x0, y0 - 0.03f, Z_SHOULDER, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1 - 0.03f, Z_SHOULDER, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1, Z_ROAD, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x0, y0 - 0.03f, Z_SHOULDER, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1, Z_ROAD, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x0, y0, Z_ROAD, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0 - 0.03f, Z_SHOULDER, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1 - 0.03f, Z_SHOULDER, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1, Z_ROAD, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0 - 0.03f, Z_SHOULDER, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1, Z_ROAD, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0, Z_ROAD, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
 
-            mesh.addVertex(x0, y0, -Z_ROAD, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1, -Z_ROAD, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1 + 0.06f, -Z_SHOULDER, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x0, y0, -Z_ROAD, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x1, y1 + 0.06f, -Z_SHOULDER, s1.normalX, s1.normalY, 0f, sr, sg, sb, shoulderEmissive)
-            mesh.addVertex(x0, y0 + 0.06f, -Z_SHOULDER, s0.normalX, s0.normalY, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0, -Z_ROAD, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1, -Z_ROAD, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1 + 0.06f, -Z_SHOULDER, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0, -Z_ROAD, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x1, y1 + 0.06f, -Z_SHOULDER, n1x, n1y, 0f, sr, sg, sb, shoulderEmissive)
+            mesh.addVertex(x0, y0 + 0.06f, -Z_SHOULDER, n0x, n0y, 0f, sr, sg, sb, shoulderEmissive)
 
-            // 3. Dashed center racing lane markers
             val dashPhase = ((x0 * 0.40f).toInt()) and 1
-            if (dashPhase == 0) {
+            if (!inBridge && dashPhase == 0) {
                 mesh.addQuad(
                     x0, y0 + 0.025f, 0.16f,
                     x1, y1 + 0.025f, 0.16f,
@@ -146,7 +155,6 @@ object WorldMesh3D {
                 )
             }
 
-            // 4. Stratified foreground cliff wall (solid deep earth below road)
             mesh.addQuad(
                 x0, y0 - 1.6f, Z_SHOULDER,
                 x1, y1 - 1.6f, Z_SHOULDER,
@@ -170,13 +178,11 @@ object WorldMesh3D {
                 deepRock
             )
 
-            // 5. Continuous Ground Shelf & Rolling Back Hillsides (NO void behind the road!)
             val ym0 = backTerrainHeightAt(terrain, x0, Z_MEADOW_MID)
             val ym1 = backTerrainHeightAt(terrain, x1, Z_MEADOW_MID)
             val yf0 = backTerrainHeightAt(terrain, x0, Z_MEADOW_FAR)
             val yf1 = backTerrainHeightAt(terrain, x1, Z_MEADOW_FAR)
 
-            // Meadow / yard shelf where trees, fences, and houses stand
             mesh.addQuad(
                 x0, y0 + 0.06f, -Z_SHOULDER,
                 x1, y1 + 0.06f, -Z_SHOULDER,
@@ -184,7 +190,6 @@ object WorldMesh3D {
                 x0, ym0, Z_MEADOW_MID,
                 meadowColor
             )
-            // Rising hillside behind meadow shelf
             mesh.addQuad(
                 x0, ym0, Z_MEADOW_MID,
                 x1, ym1, Z_MEADOW_MID,
@@ -192,7 +197,6 @@ object WorldMesh3D {
                 x0, yf0, Z_MEADOW_FAR,
                 backHillColor
             )
-            // Solid skirt dropping behind the far hillside edge so deep valleys never reveal gaps
             mesh.addQuad(
                 x0, yf0, Z_MEADOW_FAR,
                 x1, yf1, Z_MEADOW_FAR,
@@ -202,19 +206,60 @@ object WorldMesh3D {
             )
 
             x0 = x1
+            y0 = y1
             s0 = s1
         }
 
-        // Roadside trees, houses, rocks & props planted directly into backTerrainHeightAt(x, z)
+        // Suspension Bridge Towers & River/Ravine Water under Bridges
+        for (bridge in terrain.bridgesInRange(fromX, toX)) {
+            addBridgeTowers(mesh, shadowMesh, bridge.xStart, bridge.deckStartY, bridge.xEnd, bridge.deckEndY)
+            // Stream / lava pool in chasm under the bridge
+            val streamColor = if (trackType == TrackType.VOLCANO) Color(0xFFFF5400) else Color(0xFF0284C7)
+            val streamEmissive = if (trackType == TrackType.VOLCANO) 0.92f else 0.20f
+            val streamY = (bridge.deckStartY + bridge.deckEndY) * 0.5f - 3.35f
+            liquidMesh.addQuad(
+                bridge.xStart + 1.5f, streamY, 2.2f,
+                bridge.xEnd - 1.5f, streamY, 2.2f,
+                bridge.xEnd - 1.5f, streamY, -6.5f,
+                bridge.xStart + 1.5f, streamY, -6.5f,
+                streamColor,
+                emissive = streamEmissive
+            )
+        }
+
+        // 3D Stunt Launch Ramps with glowing neon chevrons
+        for (ramp in terrain.rampsInRange(fromX, toX)) {
+            addStuntRamp(mesh, terrain, ramp.xStart, ramp.xEnd, ramp.liftHeight)
+        }
+
+        // Interactive Surface Zones (Ice, Mud, Boost Pads)
+        for (zone in terrain.surfaceZonesInRange(fromX, toX)) {
+            addSurfaceZoneOverlay(mesh, terrain, zone.xStart, zone.xEnd, zone.type)
+        }
+
+        // Glistening Lakes / Molten Lava Rivers alongside deep foreground valleys
+        buildValleyLiquids(liquidMesh, terrain, trackType, fromX, toX)
+
+        // Roadside houses, trees, shadows, foreground stones & animated anchors
         val startProp = (((fromX / 8f).toInt()) * 8).coerceAtLeast(8)
         var px = startProp
         while (px <= toX.toInt()) {
             val fx = px.toFloat()
-            addGroundedBiomeProps(mesh, terrain, trackType, fx, px)
+            if (terrain.bridgeAt(fx) == null) {
+                WorldProps3D.addGroundedProps(
+                    mesh = mesh,
+                    shadowMesh = shadowMesh,
+                    animatedAnchors = animatedAnchors,
+                    terrain = terrain,
+                    trackType = trackType,
+                    x = fx,
+                    seed = px
+                ) { bx, bz -> backTerrainHeightAt(terrain, bx, bz) }
+            }
             px += 8
         }
 
-        // 500m Checkpoints + Best Record + Summit Gate (also sunk slightly into terrain)
+        // 500m Checkpoints + Best Record + Summit Gate
         val firstCheckpoint = (((fromX / 500f).toInt()) * 500).coerceAtLeast(500)
         var cp = firstCheckpoint
         while (cp <= toX.toInt()) {
@@ -222,7 +267,7 @@ object WorldMesh3D {
             val cy = terrain.heightAt(cx)
             val isSummit = cp.toLong() == trackType.summitDistanceMeters
             val archColor = if (isSummit) Color(0xFFFFC82C) else Color(0xFF00E5FF)
-            addArchGate(mesh, cx, cy, archColor, isSummit)
+            addArchGate(mesh, shadowMesh, cx, cy, archColor, isSummit)
             cp += 500
         }
 
@@ -234,8 +279,181 @@ object WorldMesh3D {
         }
     }
 
+    private fun addBridgeTowers(
+        mesh: MeshBuffer,
+        shadowMesh: MeshBuffer,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float
+    ) {
+        val postCol = Color(0xFF78350F)
+        val capCol = Color(0xFFFFC82C)
+        val cableCol = Color(0xFF94A3B8)
+        for ((px, py) in listOf(x0 to y0, x1 to y1)) {
+            for (zSide in floatArrayOf(-1.55f, 1.55f)) {
+                mesh.addBox(px, py + 1.05f, zSide, 0.34f, 2.55f, 0.34f, postCol)
+                mesh.addBox(px, py + 2.38f, zSide, 0.42f, 0.22f, 0.42f, capCol, 0.65f)
+            }
+            addDropShadow(shadowMesh, px, py + 0.03f, 0f, 0.75f, 3.2f)
+        }
+        // Main suspension cables spanning top of towers
+        val midX = (x0 + x1) * 0.5f
+        val midY = (y0 + y1) * 0.5f + 0.95f
+        for (zSide in floatArrayOf(-1.55f, 1.55f)) {
+            mesh.addBeam(x0, y0 + 2.25f, zSide, midX, midY, zSide, 0.06f, cableCol)
+            mesh.addBeam(midX, midY, zSide, x1, y1 + 2.25f, zSide, 0.06f, cableCol)
+        }
+    }
+
+    private fun addStuntRamp(
+        mesh: MeshBuffer,
+        terrain: TerrainEngine,
+        xStart: Float,
+        xEnd: Float,
+        liftHeight: Float
+    ) {
+        val steps = 6
+        val dx = (xEnd - xStart) / steps
+        val deckCol = Color(0xFFEAB308)
+        val sideCol = Color(0xFF334155)
+        val stripeCol = Color(0xFFFF6B1A)
+        for (i in 0 until steps) {
+            val rx0 = xStart + i * dx
+            val rx1 = rx0 + dx
+            val b0 = terrain.baseHillHeightAt(rx0)
+            val b1 = terrain.baseHillHeightAt(rx1)
+            val t0 = i.toFloat() / steps
+            val t1 = (i + 1).toFloat() / steps
+            val h0 = b0 + (t0 * t0 * 0.35f + t0 * 0.65f) * liftHeight
+            val h1 = b1 + (t1 * t1 * 0.35f + t1 * 0.65f) * liftHeight
+
+            // Top ramp surface
+            mesh.addQuad(
+                rx0, h0 + 0.04f, 1.25f,
+                rx1, h1 + 0.04f, 1.25f,
+                rx1, h1 + 0.04f, -1.25f,
+                rx0, h0 + 0.04f, -1.25f,
+                if (i % 2 == 0) deckCol else stripeCol,
+                emissive = 0.25f
+            )
+            // Front & back support walls
+            mesh.addQuad(
+                rx0, b0, 1.25f,
+                rx1, b1, 1.25f,
+                rx1, h1 + 0.04f, 1.25f,
+                rx0, h0 + 0.04f, 1.25f,
+                sideCol
+            )
+            mesh.addQuad(
+                rx0, b0, -1.25f,
+                rx0, h0 + 0.04f, -1.25f,
+                rx1, h1 + 0.04f, -1.25f,
+                rx1, b1, -1.25f,
+                sideCol
+            )
+        }
+        // Vertical end lip
+        val endBase = terrain.baseHillHeightAt(xEnd)
+        val endTop = endBase + liftHeight + 0.04f
+        mesh.addQuad(
+            xEnd, endBase, 1.25f,
+            xEnd, endBase, -1.25f,
+            xEnd, endTop, -1.25f,
+            xEnd, endTop, 1.25f,
+            Color(0xFFFF3B5C),
+            emissive = 0.45f
+        )
+    }
+
+    private fun addSurfaceZoneOverlay(
+        mesh: MeshBuffer,
+        terrain: TerrainEngine,
+        xStart: Float,
+        xEnd: Float,
+        type: SurfaceZoneType
+    ) {
+        val (col, emissive) = when (type) {
+            SurfaceZoneType.ICE -> Color(0xFFBAE6FD) to 0.35f
+            SurfaceZoneType.MUD -> Color(0xFF4A3122) to 0.0f
+            SurfaceZoneType.BOOST_PAD -> Color(0xFF00E5FF) to 0.92f
+            SurfaceZoneType.NORMAL -> return
+        }
+        val step = 1.25f
+        var x0 = xStart
+        while (x0 < xEnd) {
+            val x1 = (x0 + step).coerceAtMost(xEnd)
+            val y0 = terrain.heightAt(x0) + 0.032f
+            val y1 = terrain.heightAt(x1) + 0.032f
+            mesh.addQuad(
+                x0, y0, 1.22f,
+                x1, y1, 1.22f,
+                x1, y1, -1.22f,
+                x0, y0, -1.22f,
+                col,
+                emissive = emissive
+            )
+            if (type == SurfaceZoneType.BOOST_PAD) {
+                mesh.addQuad(
+                    x0 + 0.2f, y0 + 0.015f, 0.42f,
+                    x1 - 0.1f, y1 + 0.015f, 0.0f,
+                    x1 - 0.1f, y1 + 0.015f, -0.0f,
+                    x0 + 0.2f, y0 + 0.015f, -0.42f,
+                    Color.White,
+                    emissive = 0.95f
+                )
+            }
+            x0 = x1
+        }
+    }
+
+    private fun addDropShadow(
+        shadowMesh: MeshBuffer,
+        cx: Float,
+        groundY: Float,
+        cz: Float,
+        width: Float,
+        depth: Float
+    ) {
+        WorldProps3D.addDropShadow(shadowMesh, cx, groundY, cz, width, depth)
+    }
+
+    private fun buildValleyLiquids(
+        liquidMesh: MeshBuffer,
+        terrain: TerrainEngine,
+        trackType: TrackType,
+        fromX: Float,
+        toX: Float
+    ) {
+        val (liquidColor, emissive) = when (trackType) {
+            TrackType.COUNTRYSIDE -> Color(0xFF0EA5E9) to 0.12f
+            TrackType.FOREST -> Color(0xFF0D9488) to 0.10f
+            TrackType.ARCTIC -> Color(0xFF38BDF8) to 0.25f
+            TrackType.VOLCANO -> Color(0xFFFF5400) to 0.92f
+            else -> return
+        }
+        val step = 1.5f
+        var lx = fromX
+        while (lx < toX) {
+            val lx1 = lx + step
+            val y = terrain.heightAt((lx + lx1) * 0.5f)
+            // Render sparkling water or molten lava river shelf below foreground cliff edge
+            val surfaceY = y - 2.6f
+            liquidMesh.addQuad(
+                lx, surfaceY, Z_SHOULDER + 0.10f,
+                lx1, surfaceY, Z_SHOULDER + 0.10f,
+                lx1, surfaceY, Z_SHOULDER + 9.5f,
+                lx, surfaceY, Z_SHOULDER + 9.5f,
+                liquidColor,
+                emissive = emissive
+            )
+            lx = lx1
+        }
+    }
+
     private fun addArchGate(
         mesh: MeshBuffer,
+        shadowMesh: MeshBuffer,
         x: Float,
         y: Float,
         accent: Color,
@@ -252,270 +470,7 @@ object WorldMesh3D {
         if (isSummit) {
             mesh.addBox(x, base + h + 1.05f, 0f, 0.50f, 0.45f, 2.4f, Color(0xFFFF6B1A), 0.92f)
         }
-    }
-
-    private fun addGroundedBiomeProps(
-        mesh: MeshBuffer,
-        terrain: TerrainEngine,
-        trackType: TrackType,
-        x: Float,
-        seed: Int
-    ) {
-        val scale = 0.88f + ((seed * 37) % 5) * 0.12f
-        val zNear = -3.05f
-        val zMid = -4.95f
-        val zFar = -6.55f
-
-        when (trackType) {
-            TrackType.COUNTRYSIDE -> {
-                // Continuous roadside wooden post-and-rail fence anchored on both ends
-                val postY = backTerrainHeightAt(terrain, x, -2.42f)
-                val nextPostY = backTerrainHeightAt(terrain, x + 8f, -2.42f)
-                mesh.addBox(x, postY + 0.30f, -2.42f, 0.14f, 1.05f, 0.14f, Color(0xFFF8FAFC))
-                mesh.addBeam(x, postY + 0.65f, -2.42f, x + 8f, nextPostY + 0.65f, -2.42f, 0.08f, Color(0xFFE2E8F0))
-                mesh.addBeam(x, postY + 0.36f, -2.42f, x + 8f, nextPostY + 0.36f, -2.42f, 0.08f, Color(0xFFE2E8F0))
-
-                // Houses & Barns every 32m on deep stone foundations (never float!)
-                if (seed % 64 == 0) {
-                    buildCountryBarnWithSilo(mesh, terrain, x, zMid - 0.6f)
-                } else if (seed % 32 == 0) {
-                    buildCountryHouse(mesh, terrain, x, zMid - 0.4f, seed)
-                } else if (seed % 16 == 0) {
-                    // Lush multi-cluster deciduous tree firmly rooted in ground
-                    val ty = backTerrainHeightAt(terrain, x, zMid) - 0.30f
-                    buildOakTree(mesh, x, ty, zMid, scale)
-                } else {
-                    val ty = backTerrainHeightAt(terrain, x, zNear) - 0.30f
-                    buildPineTree(mesh, x, ty, zNear, scale * 0.92f, Color(0xFF238636), Color(0xFF38B000))
-                }
-
-                // Secondary background tree cluster along far edge of shelf
-                if (seed % 24 == 0) {
-                    val fy = backTerrainHeightAt(terrain, x + 3f, zFar) - 0.35f
-                    buildOakTree(mesh, x + 3f, fy, zFar, scale * 1.15f)
-                }
-            }
-
-            TrackType.FOREST -> {
-                if (seed % 40 == 0) {
-                    buildForestCabin(mesh, terrain, x, zMid - 0.5f)
-                } else {
-                    val ty1 = backTerrainHeightAt(terrain, x, zNear) - 0.32f
-                    buildPineTree(mesh, x, ty1, zNear, scale, Color(0xFF1B4D24), Color(0xFF2E7D32))
-                }
-                val ty2 = backTerrainHeightAt(terrain, x + 3.5f, zFar) - 0.38f
-                buildPineTree(mesh, x + 3.5f, ty2, zFar, scale * 1.25f, Color(0xFF143B1C), Color(0xFF236630))
-
-                if (seed % 16 == 0) {
-                    val rx = x + 1.8f
-                    val ry = backTerrainHeightAt(terrain, rx, -2.75f) - 0.15f
-                    mesh.addSphere(rx, ry + 0.28f, -2.75f, 0.58f, 0.42f, 0.50f, 4, 7, Color(0xFF64748B))
-                    mesh.addCylinderZ(rx + 1.2f, ry + 0.16f, -2.70f, 0.20f, 1.15f, 8, Color(0xFF5C4033), Color(0xFF8D6E63))
-                }
-            }
-
-            TrackType.CANYON -> {
-                if (seed % 48 == 0) {
-                    buildCanyonOutpostHouse(mesh, terrain, x, zMid - 0.4f)
-                } else if (seed % 32 == 0) {
-                    // Sculpted sandstone arch anchored deep into ground
-                    val yL = backTerrainHeightAt(terrain, x - 1.5f, zMid - 0.6f) - 0.55f
-                    val yR = backTerrainHeightAt(terrain, x + 1.5f, zMid - 0.6f) - 0.55f
-                    val yMin = min(yL, yR)
-                    mesh.addTaperedBox(x - 1.5f, yMin, zMid - 0.6f, 1.3f, 1.2f, 0.9f, 0.9f, 4.1f, color = Color(0xFF9E3A2B))
-                    mesh.addTaperedBox(x + 1.5f, yMin, zMid - 0.6f, 1.3f, 1.2f, 0.9f, 0.9f, 4.1f, color = Color(0xFF9E3A2B))
-                    mesh.addTaperedBox(x, yMin + 3.85f, zMid - 0.6f, 4.4f, 1.3f, 3.6f, 1.0f, 1.05f, color = Color(0xFFE06D3B))
-                } else if (seed % 16 == 0) {
-                    val cy = backTerrainHeightAt(terrain, x, zNear) - 0.30f
-                    buildSaguaroCactus(mesh, x, cy, zNear, scale)
-                } else {
-                    val my = backTerrainHeightAt(terrain, x, zFar) - 0.45f
-                    mesh.addTaperedBox(x, my, zFar, 2.2f * scale, 1.6f, 1.4f * scale, 1.1f, 2.9f * scale, color = Color(0xFFA23E48))
-                    mesh.addTaperedBox(x, my + 2.9f * scale, zFar, 1.4f * scale, 1.1f, 0.95f * scale, 0.8f, 0.85f * scale, color = Color(0xFFE06D3B))
-                }
-            }
-
-            TrackType.ARCTIC -> {
-                if (seed % 40 == 0) {
-                    buildArcticStation(mesh, terrain, x, zMid - 0.4f)
-                } else if (seed % 16 == 0) {
-                    // Snow-laden pine tree
-                    val ty = backTerrainHeightAt(terrain, x, zMid) - 0.30f
-                    buildPineTree(mesh, x, ty, zMid, scale * 1.05f, Color(0xFF1F4E5F), Color(0xFFE0F2FE))
-                }
-                val iy = backTerrainHeightAt(terrain, x, zNear) - 0.35f
-                mesh.addConeY(x, iy, zNear, 0.72f * scale, 2.7f * scale, 5, Color(0xFF7DD3FC), 0.28f)
-                mesh.addConeY(x + 0.6f, iy, zNear + 0.3f, 0.48f * scale, 1.8f * scale, 5, Color(0xFFE0F2FE), 0.22f)
-            }
-
-            TrackType.VOLCANO -> {
-                if (seed % 48 == 0) {
-                    buildVolcanoBunker(mesh, terrain, x, zMid - 0.4f)
-                }
-                val vy = backTerrainHeightAt(terrain, x, zNear) - 0.40f
-                mesh.addConeY(x, vy, zNear, 1.05f * scale, 3.1f * scale, 6, Color(0xFF1F1619))
-                mesh.addConeY(x + 0.75f, vy, zNear + 0.35f, 0.65f * scale, 2.0f * scale, 5, Color(0xFF2B1C21))
-                mesh.addSphere(x, vy + 2.7f * scale, zNear, 0.28f, 0.34f, 0.28f, 4, 6, Color(0xFFFF5400), 0.92f)
-                if (seed % 16 == 0) {
-                    val ly = backTerrainHeightAt(terrain, x + 1.4f, -2.7f)
-                    mesh.addBox(x + 1.4f, ly + 0.02f, -2.7f, 1.9f, 0.14f, 0.75f, Color(0xFFFF6D00), 0.95f)
-                }
-            }
-
-            TrackType.MOON -> {
-                if (seed % 48 == 0) {
-                    buildLunarBase(mesh, terrain, x, zMid - 0.4f)
-                }
-                val ry = backTerrainHeightAt(terrain, x, zNear)
-                mesh.addRingY(x, ry + 0.04f, zNear, 1.05f * scale, 0.24f, 12, Color(0xFF475569))
-                mesh.addSphere(x + 1.3f, ry + 0.18f, -2.75f, 0.48f, 0.36f, 0.42f, 4, 7, Color(0xFF64748B))
-                if (seed % 24 == 0) {
-                    val ty = backTerrainHeightAt(terrain, x, zFar) - 0.35f
-                    mesh.addCylinderY(x, ty, zFar, 0.18f, 0.12f, 3.0f, 6, Color(0xFF1E293B))
-                    mesh.addBox(x, ty + 2.3f, zFar, 1.5f, 0.10f, 0.75f, Color(0xFF1D4ED8), 0.4f)
-                    mesh.addSphere(x, ty + 3.05f, zFar, 0.24f, 0.24f, 0.24f, 5, 8, Color(0xFF00E5FF), 0.95f)
-                }
-            }
-        }
-    }
-
-    /**
-     * Computes safe deep foundation base Y across a building's footprint [x - halfW .. x + halfW]
-     * so buildings NEVER hang above sloped terrain on either uphill or downhill side.
-     */
-    private fun foundationFloorY(terrain: TerrainEngine, x: Float, z: Float, halfW: Float): Float {
-        val yL = backTerrainHeightAt(terrain, x - halfW, z)
-        val yC = backTerrainHeightAt(terrain, x, z)
-        val yR = backTerrainHeightAt(terrain, x + halfW, z)
-        return min(yL, min(yC, yR)) - 1.15f
-    }
-
-    private fun buildCountryHouse(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float, seed: Int) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 1.8f)
-        val wallHeight = (groundPeak - floorY) + 1.85f
-        val wallColor = if (seed % 64 == 32) Color(0xFFFDE68A) else Color(0xFFF1F5F9)
-        val roofColor = if (seed % 64 == 32) Color(0xFFB45309) else Color(0xFFC62828)
-
-        // Stone foundation plinth embedded deep into hillside
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.6f, (groundPeak - floorY) + 0.25f, 2.7f, Color(0xFF64748B))
-        // Main house walls
-        mesh.addBox(x, floorY + wallHeight - 0.95f, z, 3.3f, 1.95f, 2.4f, wallColor)
-        // Pitched overhanging gable roof
-        mesh.addTaperedBox(x, floorY + wallHeight, z, 3.7f, 2.75f, 0.35f, 2.75f, 1.25f, color = roofColor)
-        // Brick chimney
-        mesh.addBox(x + 0.85f, floorY + wallHeight + 0.85f, z - 0.35f, 0.42f, 1.1f, 0.42f, Color(0xFF991B1B))
-        // Glowing warm windows & timber front door (facing +Z toward road)
-        mesh.addBox(x - 0.75f, floorY + wallHeight - 0.85f, z + 1.22f, 0.58f, 0.62f, 0.08f, Color(0xFFFFE082), 0.75f)
-        mesh.addBox(x + 0.78f, floorY + wallHeight - 0.85f, z + 1.22f, 0.58f, 0.62f, 0.08f, Color(0xFFFFE082), 0.75f)
-        mesh.addBox(x, floorY + wallHeight - 1.22f, z + 1.22f, 0.52f, 1.05f, 0.10f, Color(0xFF78350F))
-    }
-
-    private fun buildCountryBarnWithSilo(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 2.3f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.8f, (groundPeak - floorY) + 0.3f, 2.8f, Color(0xFF475569))
-        mesh.addBox(x, bodyBase + 1.25f, z, 3.4f, 2.5f, 2.4f, Color(0xFFB91C1C))
-        mesh.addTaperedBox(x, bodyBase + 2.5f, z, 3.7f, 2.7f, 0.45f, 2.7f, 1.25f, color = Color(0xFF334155))
-        // Cross-braced white barn doors
-        mesh.addBox(x, bodyBase + 0.95f, z + 1.22f, 1.3f, 1.7f, 0.08f, Color(0xFFF8FAFC))
-        mesh.addBox(x, bodyBase + 0.95f, z + 1.25f, 1.1f, 0.14f, 0.08f, Color(0xFFB91C1C))
-        // Attached grain silo planted deep
-        mesh.addCylinderY(x + 2.2f, floorY, z, 0.65f, 0.65f, (bodyBase - floorY) + 3.4f, 10, Color(0xFFE2E8F0))
-        mesh.addSphere(x + 2.2f, bodyBase + 3.4f, z, 0.66f, 0.58f, 0.66f, 5, 10, Color(0xFF94A3B8))
-    }
-
-    private fun buildForestCabin(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 1.9f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.5f, (groundPeak - floorY) + 0.3f, 2.6f, Color(0xFF475569))
-        mesh.addBox(x, bodyBase + 0.9f, z, 3.1f, 1.8f, 2.2f, Color(0xFF6D4C41))
-        mesh.addTaperedBox(x, bodyBase + 1.8f, z, 3.6f, 2.6f, 0.25f, 2.6f, 1.55f, color = Color(0xFF1E3A2F))
-        mesh.addBox(x - 0.65f, bodyBase + 0.95f, z + 1.12f, 0.55f, 0.55f, 0.08f, Color(0xFFFFB74D), 0.85f)
-        mesh.addBox(x + 0.65f, bodyBase + 0.95f, z + 1.12f, 0.55f, 0.55f, 0.08f, Color(0xFFFFB74D), 0.85f)
-        mesh.addBox(x, bodyBase + 0.65f, z + 1.12f, 0.52f, 1.1f, 0.10f, Color(0xFF3E2723))
-    }
-
-    private fun buildCanyonOutpostHouse(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 2.0f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.8f, (groundPeak - floorY) + 0.3f, 2.6f, Color(0xFF7C2D12))
-        mesh.addBox(x, bodyBase + 1.0f, z, 3.4f, 2.0f, 2.3f, Color(0xFFE7B88A))
-        mesh.addBox(x, bodyBase + 2.08f, z, 3.7f, 0.22f, 2.6f, Color(0xFF9A3412))
-        // Shade porch awning & glowing outpost windows
-        mesh.addBox(x, bodyBase + 1.45f, z + 1.45f, 3.2f, 0.10f, 0.75f, Color(0xFF78350F))
-        mesh.addBox(x - 0.8f, bodyBase + 0.95f, z + 1.17f, 0.60f, 0.55f, 0.08f, Color(0xFFFFCC80), 0.75f)
-        mesh.addBox(x + 0.8f, bodyBase + 0.95f, z + 1.17f, 0.60f, 0.55f, 0.08f, Color(0xFFFFCC80), 0.75f)
-    }
-
-    private fun buildArcticStation(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 2.0f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.9f, (groundPeak - floorY) + 0.3f, 2.7f, Color(0xFF334155))
-        mesh.addTaperedBox(x, bodyBase, z, 3.5f, 2.4f, 2.8f, 2.0f, 1.85f, color = Color(0xFFF8FAFC))
-        mesh.addBox(x, bodyBase + 1.55f, z, 3.1f, 0.26f, 2.15f, Color(0xFFFF6B1A))
-        mesh.addBox(x - 0.75f, bodyBase + 0.95f, z + 1.12f, 0.62f, 0.45f, 0.10f, Color(0xFF00E5FF), 0.85f)
-        mesh.addBox(x + 0.75f, bodyBase + 0.95f, z + 1.12f, 0.62f, 0.45f, 0.10f, Color(0xFF00E5FF), 0.85f)
-    }
-
-    private fun buildVolcanoBunker(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 2.0f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 3.9f, (groundPeak - floorY) + 0.3f, 2.7f, Color(0xFF1F1619))
-        mesh.addTaperedBox(x, bodyBase, z, 3.6f, 2.5f, 2.8f, 2.0f, 1.75f, color = Color(0xFF334155))
-        mesh.addBox(x, bodyBase + 0.95f, z + 1.16f, 1.8f, 0.24f, 0.12f, Color(0xFFFF5400), 0.92f)
-    }
-
-    private fun buildLunarBase(mesh: MeshBuffer, terrain: TerrainEngine, x: Float, z: Float) {
-        val groundPeak = backTerrainHeightAt(terrain, x, z) + 0.15f
-        val floorY = foundationFloorY(terrain, x, z, 2.1f)
-        val bodyBase = groundPeak - 0.05f
-
-        mesh.addBox(x, (floorY + groundPeak) * 0.5f, z, 4.1f, (groundPeak - floorY) + 0.3f, 2.9f, Color(0xFF334155))
-        mesh.addSphere(x, bodyBase + 0.15f, z, 1.65f, 1.35f, 1.35f, 6, 12, Color(0xFFE2E8F0))
-        mesh.addBox(x, bodyBase + 0.55f, z + 1.35f, 0.72f, 0.88f, 0.35f, Color(0xFF00E5FF), 0.85f)
-    }
-
-    private fun buildOakTree(mesh: MeshBuffer, x: Float, baseY: Float, z: Float, scale: Float) {
-        mesh.addCylinderY(x, baseY, z, 0.24f, 0.15f, 1.95f * scale, 7, Color(0xFF6B4226))
-        mesh.addSphere(x, baseY + 2.25f * scale, z, 1.20f * scale, 0.98f * scale, 1.15f * scale, 5, 8, Color(0xFF2E9F3A))
-        mesh.addSphere(x - 0.45f, baseY + 2.55f * scale, z + 0.15f, 0.82f * scale, 0.75f * scale, 0.82f * scale, 5, 8, Color(0xFF38B000))
-        mesh.addSphere(x + 0.50f, baseY + 2.65f * scale, z - 0.15f, 0.76f * scale, 0.72f * scale, 0.76f * scale, 5, 8, Color(0xFF4ADE80))
-    }
-
-    private fun buildPineTree(
-        mesh: MeshBuffer,
-        x: Float,
-        baseY: Float,
-        z: Float,
-        scale: Float,
-        lowerColor: Color,
-        upperColor: Color
-    ) {
-        mesh.addCylinderY(x, baseY, z, 0.22f, 0.13f, 1.6f * scale, 7, Color(0xFF4A3122))
-        mesh.addConeY(x, baseY + 1.15f * scale, z, 1.18f * scale, 1.95f * scale, 8, lowerColor)
-        mesh.addConeY(x, baseY + 2.15f * scale, z, 0.90f * scale, 1.65f * scale, 8, lowerColor)
-        mesh.addConeY(x, baseY + 3.05f * scale, z, 0.62f * scale, 1.30f * scale, 8, upperColor)
-    }
-
-    private fun buildSaguaroCactus(mesh: MeshBuffer, x: Float, baseY: Float, z: Float, scale: Float) {
-        val c = Color(0xFF2E7D32)
-        mesh.addCylinderY(x, baseY, z, 0.20f, 0.18f, 2.75f * scale, 8, c)
-        mesh.addSphere(x, baseY + 2.75f * scale, z, 0.19f, 0.19f, 0.19f, 4, 8, c)
-        mesh.addBox(x - 0.36f, baseY + 1.50f * scale, z, 0.45f, 0.20f, 0.20f, c)
-        mesh.addCylinderY(x - 0.54f, baseY + 1.50f * scale, z, 0.13f, 0.12f, 0.78f * scale, 6, c)
-        mesh.addBox(x + 0.36f, baseY + 1.25f * scale, z, 0.45f, 0.20f, 0.20f, c)
-        mesh.addCylinderY(x + 0.54f, baseY + 1.25f * scale, z, 0.13f, 0.12f, 0.88f * scale, 6, c)
+        WorldProps3D.addDropShadow(shadowMesh, x - 0.45f, y + 0.03f, 0f, 0.8f, 4.8f)
     }
 
     fun buildParallaxMountains(
@@ -558,10 +513,8 @@ object WorldMesh3D {
                 val h1 = ridgeH(mx1)
                 val floor = -58f
 
-                // Left sunlit mountain facet + right shaded facet give real 3D peak depth
                 mesh.addTriangle(mx, floor, zPos, mxMid, floor, zPos, mxMid, hPeak, zPos + 1.4f, sunlitCol, 0.08f)
                 mesh.addTriangle(mx, floor, zPos, mxMid, hPeak, zPos + 1.4f, mx, h0, zPos, sunlitCol, 0.08f)
-
                 mesh.addTriangle(mxMid, floor, zPos, mx1, floor, zPos, mx1, h1, zPos, shadedCol, 0.06f)
                 mesh.addTriangle(mxMid, floor, zPos, mx1, h1, zPos, mxMid, hPeak, zPos + 1.4f, shadedCol, 0.06f)
 
@@ -570,11 +523,31 @@ object WorldMesh3D {
         }
     }
 
-    fun buildSkyBackdrop(mesh: MeshBuffer, trackType: TrackType) {
+    fun buildSkyBackdrop(
+        mesh: MeshBuffer,
+        trackType: TrackType,
+        nightFactor: Float = 0f,
+        sunsetFactor: Float = 0f
+    ) {
         mesh.clear()
         val zSky = -56f
-        val top = trackType.skyTop
-        val bot = trackType.skyBottom
+        val nightTop = Color(0xFF050816)
+        val nightBot = Color(0xFF0F172A)
+        val sunsetTop = Color(0xFF311B4E)
+        val sunsetBot = Color(0xFFFF6B35)
+
+        val top = if (trackType == TrackType.MOON) {
+            trackType.skyTop
+        } else {
+            val withSunset = lerp(trackType.skyTop, sunsetTop, sunsetFactor.coerceIn(0f, 1f))
+            lerp(withSunset, nightTop, nightFactor.coerceIn(0f, 1f))
+        }
+        val bot = if (trackType == TrackType.MOON) {
+            trackType.skyBottom
+        } else {
+            val withSunset = lerp(trackType.skyBottom, sunsetBot, sunsetFactor.coerceIn(0f, 1f))
+            lerp(withSunset, nightBot, nightFactor.coerceIn(0f, 1f))
+        }
 
         mesh.addVertex(-130f, -65f, zSky, 0f, 0f, 1f, bot.red, bot.green, bot.blue, 1.0f)
         mesh.addVertex(130f, -65f, zSky, 0f, 0f, 1f, bot.red, bot.green, bot.blue, 1.0f)
@@ -584,18 +557,38 @@ object WorldMesh3D {
         mesh.addVertex(130f, 65f, zSky, 0f, 0f, 1f, top.red, top.green, top.blue, 1.0f)
         mesh.addVertex(-130f, 65f, zSky, 0f, 0f, 1f, top.red, top.green, top.blue, 1.0f)
 
+        // Twinkling Stars during Night / Eclipse / Moon
+        if (trackType == TrackType.MOON || nightFactor > 0.25f) {
+            for (i in 0..34) {
+                val sx = ((i * 23) % 98) - 49f
+                val sy = ((i * 13) % 28) + 4f
+                mesh.addBox(sx, sy, zSky + 2f, 0.32f, 0.32f, 0.2f, Color.White, 1.0f)
+            }
+        }
+
         when (trackType) {
             TrackType.COUNTRYSIDE, TrackType.FOREST, TrackType.CANYON -> {
-                val sunColor = when (trackType) {
-                    TrackType.CANYON -> Color(0xFFFFB74D)
-                    TrackType.FOREST -> Color(0xFFE0F7FA)
-                    else -> Color(0xFFFFF59D)
+                if (nightFactor < 0.7f) {
+                    val sunY = 18f - sunsetFactor * 9f - nightFactor * 14f
+                    val sunColor = lerp(
+                        when (trackType) {
+                            TrackType.CANYON -> Color(0xFFFFB74D)
+                            TrackType.FOREST -> Color(0xFFE0F7FA)
+                            else -> Color(0xFFFFF59D)
+                        },
+                        Color(0xFFFF5722),
+                        sunsetFactor
+                    )
+                    mesh.addSphere(26f, sunY, zSky + 4f, 4.4f, 4.4f, 1.2f, 6, 12, sunColor, 1.0f)
+                } else {
+                    // Glowing night moon
+                    mesh.addSphere(22f, 19f, zSky + 4f, 3.3f, 3.3f, 1.0f, 6, 12, Color(0xFFE2E8F0), 1.0f)
                 }
-                mesh.addSphere(26f, 18f, zSky + 4f, 4.4f, 4.4f, 1.2f, 6, 12, sunColor, 1.0f)
+                val cloudCol = lerp(Color(0xFFF8FAFC), Color(0xFF334155), nightFactor)
                 val cloudOffsets = listOf(-32f to 16f, -8f to 21f, 14f to 15f, 42f to 20f)
                 for ((cx, cy) in cloudOffsets) {
-                    mesh.addSphere(cx, cy, zSky + 6f, 4.5f, 1.6f, 1.0f, 4, 8, Color(0xFFF8FAFC), 0.78f)
-                    mesh.addSphere(cx + 2.5f, cy + 0.6f, zSky + 6f, 2.8f, 1.4f, 1.0f, 4, 8, Color(0xFFF8FAFC), 0.78f)
+                    mesh.addSphere(cx, cy, zSky + 6f, 4.5f, 1.6f, 1.0f, 4, 8, cloudCol, 0.78f)
+                    mesh.addSphere(cx + 2.5f, cy + 0.6f, zSky + 6f, 2.8f, 1.4f, 1.0f, 4, 8, cloudCol, 0.78f)
                 }
             }
             TrackType.ARCTIC -> {
@@ -604,18 +597,44 @@ object WorldMesh3D {
                 mesh.addSphere(-24f, 20f, zSky + 4f, 3.2f, 3.2f, 1.0f, 6, 12, Color(0xFFE0F2FE), 0.95f)
             }
             TrackType.VOLCANO -> {
-                mesh.addSphere(24f, 15f, zSky + 4f, 5.2f, 5.2f, 1.2f, 6, 12, Color(0xFFFF6B1A), 1.0f)
+                val sunCol = lerp(Color(0xFFFF6B1A), Color(0xFF991B1B), nightFactor)
+                mesh.addSphere(24f, 15f - nightFactor * 5f, zSky + 4f, 5.2f, 5.2f, 1.2f, 6, 12, sunCol, 1.0f)
                 mesh.addSphere(-16f, 18f, zSky + 6f, 6.5f, 2.0f, 1.0f, 4, 8, Color(0xFF3E2723), 0.55f)
             }
             TrackType.MOON -> {
                 mesh.addSphere(26f, 18f, zSky + 4f, 4.8f, 4.8f, 2.5f, 8, 14, Color(0xFF38BDF8), 0.92f)
                 mesh.addSphere(25.2f, 18.8f, zSky + 6.4f, 2.2f, 1.6f, 0.5f, 4, 8, Color(0xFF1FE074), 0.88f)
-                for (i in 0..32) {
-                    val sx = ((i * 23) % 98) - 49f
-                    val sy = ((i * 13) % 28) + 4f
-                    mesh.addBox(sx, sy, zSky + 2f, 0.34f, 0.34f, 0.2f, Color.White, 1.0f)
-                }
             }
+        }
+    }
+
+    fun buildWindmillBladesMesh(mesh: MeshBuffer) {
+        mesh.clear()
+        mesh.addCylinderZ(0f, 0f, 0f, 0.16f, 0.16f, 8, Color(0xFF334155), Color(0xFFFF6B1A))
+        for (i in 0..3) {
+            val a = i * 1.5708f
+            val bx = cos(a) * 1.25f
+            val by = sin(a) * 1.25f
+            mesh.addBeam(0f, 0f, 0f, bx, by, 0f, 0.18f, Color(0xFFF8FAFC))
+        }
+    }
+
+    fun buildRadarDishMesh(mesh: MeshBuffer) {
+        mesh.clear()
+        mesh.addTaperedBox(0f, 0f, 0f, 0.20f, 0.20f, 0.95f, 0.95f, 0.38f, color = Color(0xFFCBD5E1))
+        mesh.addSphere(0f, 0.42f, 0f, 0.14f, 0.14f, 0.14f, 4, 6, Color(0xFF00E5FF), 0.95f)
+    }
+
+    fun buildCrateMesh(mesh: MeshBuffer, isNitroBarrel: Boolean) {
+        mesh.clear()
+        if (isNitroBarrel) {
+            mesh.addCylinderY(0f, -0.40f, 0f, 0.36f, 0.36f, 0.86f, 10, Color(0xFF0F172A))
+            mesh.addCylinderY(0f, -0.15f, 0f, 0.38f, 0.38f, 0.34f, 10, Color(0xFF00E5FF), emissive = 0.85f)
+        } else {
+            mesh.addBox(0f, 0f, 0f, 0.84f, 0.84f, 0.84f, Color(0xFFB45309))
+            mesh.addBox(0f, 0f, 0f, 0.88f, 0.14f, 0.88f, Color(0xFF78350F))
+            mesh.addBox(0f, 0.35f, 0f, 0.88f, 0.12f, 0.88f, Color(0xFF78350F))
+            mesh.addBox(0f, -0.35f, 0f, 0.88f, 0.12f, 0.88f, Color(0xFF78350F))
         }
     }
 

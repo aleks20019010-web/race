@@ -10,6 +10,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -22,7 +23,26 @@ import com.example.game.RaceHudSnapshot
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
+
+enum class CameraMode(
+    val label: String,
+    val eyeZBase: Float,
+    val eyeYOffset: Float,
+    val lookAheadX: Float,
+    val fovBase: Float
+) {
+    STANDARD("STD", 11.2f, 2.35f, 2.9f, 46f),
+    WIDE("WIDE", 14.6f, 2.95f, 4.4f, 50f),
+    CLOSE("CLOSE", 8.6f, 1.85f, 2.1f, 48f);
+
+    fun next(): CameraMode = when (this) {
+        STANDARD -> WIDE
+        WIDE -> CLOSE
+        CLOSE -> STANDARD
+    }
+}
 
 class RaceEngineController(
     val build: CustomBuild,
@@ -34,6 +54,7 @@ class RaceEngineController(
     @Volatile var brakePressed: Boolean = false
     @Volatile var nitroPressed: Boolean = false
     @Volatile var paused: Boolean = false
+    @Volatile var cameraMode: CameraMode = CameraMode.STANDARD
 
     private val mainHandler = Handler(Looper.getMainLooper())
     internal val renderer = RaceGLRenderer(
@@ -103,11 +124,29 @@ internal class RaceGLRenderer(
     private val skyMesh = MeshBuffer()
     private val mountainMesh = MeshBuffer()
     private val trackMesh = MeshBuffer()
+    private val worldShadowMesh = MeshBuffer()
+    private val liquidMesh = MeshBuffer()
+    private val animatedAnchors = mutableListOf<AnimatedPropAnchor>()
+    private val windmillBladesMesh = MeshBuffer()
+    private val radarDishMesh = MeshBuffer()
+    private val tireTrackMesh = MeshBuffer()
+    private val weatherMesh = MeshBuffer()
+    private val nitroStreakMesh = MeshBuffer()
+    private val crateMesh = MeshBuffer()
+    private val barrelMesh = MeshBuffer()
+    private val bridgeMesh = MeshBuffer()
     private val goldCoinMesh = MeshBuffer()
     private val cyanCoinMesh = MeshBuffer()
     private val fuelMesh = MeshBuffer()
     private val particleMesh = MeshBuffer()
 
+    private var currentAspect = 1.77f
+    private var currentFovDeg = 46f
+    private var smoothEyeZ = 11.2f
+    private var smoothEyeYOffset = 2.35f
+    private var smoothLookAhead = 2.9f
+    private var lastSkyNight = -1f
+    private var lastSkySunset = -1f
     private var builtTrackCenterX = Float.NaN
     private var builtMtCenterX = Float.NaN
     private var lastFrameNanos = 0L
@@ -123,10 +162,16 @@ internal class RaceGLRenderer(
         shader = ShaderProgram()
         vehicleModel = Vehicle3DModel(build)
 
-        WorldMesh3D.buildSkyBackdrop(skyMesh, trackType)
+        WorldMesh3D.buildSkyBackdrop(skyMesh, trackType, 0f, 0f)
+        lastSkyNight = 0f
+        lastSkySunset = 0f
         WorldMesh3D.buildCoinMesh(goldCoinMesh, Color(0xFFFFC82C))
         WorldMesh3D.buildCoinMesh(cyanCoinMesh, Color(0xFF00E5FF))
         WorldMesh3D.buildFuelCanMesh(fuelMesh)
+        WorldMesh3D.buildCrateMesh(crateMesh, isNitroBarrel = false)
+        WorldMesh3D.buildCrateMesh(barrelMesh, isNitroBarrel = true)
+        WorldMesh3D.buildWindmillBladesMesh(windmillBladesMesh)
+        WorldMesh3D.buildRadarDishMesh(radarDishMesh)
 
         builtTrackCenterX = Float.NaN
         builtMtCenterX = Float.NaN
@@ -136,8 +181,8 @@ internal class RaceGLRenderer(
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
-        val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
-        matrix.setPerspective(46f, aspect, 0.4f, 180f)
+        currentAspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+        matrix.setPerspective(currentFovDeg, currentAspect, 0.4f, 180f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -167,6 +212,9 @@ internal class RaceGLRenderer(
             builtTrackCenterX = engine.camX
             WorldMesh3D.buildTrackChunk(
                 mesh = trackMesh,
+                shadowMesh = worldShadowMesh,
+                liquidMesh = liquidMesh,
+                animatedAnchors = animatedAnchors,
                 terrain = engine.terrain,
                 trackType = trackType,
                 fromX = builtTrackCenterX - 32f,
@@ -185,20 +233,44 @@ internal class RaceGLRenderer(
             )
         }
 
-        val fog = trackType.skyBottom
-        GLES20.glClearColor(fog.red, fog.green, fog.blue, 1f)
+        val (nightFactor, sunsetFactor, _) = engine.computeDayNightState()
+        if (abs(nightFactor - lastSkyNight) > 0.03f || abs(sunsetFactor - lastSkySunset) > 0.03f) {
+            lastSkyNight = nightFactor
+            lastSkySunset = sunsetFactor
+            WorldMesh3D.buildSkyBackdrop(skyMesh, trackType, nightFactor, sunsetFactor)
+        }
+
+        val fogBase = if (trackType == TrackType.MOON) {
+            trackType.skyBottom
+        } else {
+            val sunsetFog = lerp(trackType.skyBottom, Color(0xFFFB7185), sunsetFactor * 0.72f)
+            lerp(sunsetFog, Color(0xFF0B1120), nightFactor * 0.92f)
+        }
+        GLES20.glClearColor(fogBase.red, fogBase.green, fogBase.blue, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
         val prog = shader ?: return
         val vModel = vehicleModel ?: return
-        prog.use()
+        prog.use(elapsedSec, nightFactor)
 
-        // Dynamic 3D chase camera with subtle look-ahead
-        val shake = if (engine.crashed) sin(elapsedSec * 45f) * 0.14f else 0f
-        val eyeX = engine.camX - 1.75f + shake
-        val eyeY = engine.camY + 2.35f + shake
-        val eyeZ = (11.2f / engine.camZoom).coerceIn(9.8f, 15.8f)
-        val lookX = engine.camX + 2.9f
+        // Dynamic 3D chase camera with CameraMode, Nitro FOV kick, & hard-landing impact shake
+        val camMode = controller.cameraMode
+        val camBlend = (dt * 6f).coerceIn(0f, 1f)
+        smoothEyeZ += (camMode.eyeZBase - smoothEyeZ) * camBlend
+        smoothEyeYOffset += (camMode.eyeYOffset - smoothEyeYOffset) * camBlend
+        smoothLookAhead += (camMode.lookAheadX - smoothLookAhead) * camBlend
+
+        val targetFov = camMode.fovBase + if (hudSnap.isNitroActive) 6.5f else 0f
+        currentFovDeg += (targetFov - currentFovDeg) * (dt * 7f).coerceIn(0f, 1f)
+        matrix.setPerspective(currentFovDeg, currentAspect, 0.4f, 180f)
+
+        val crashShake = if (engine.crashed) sin(elapsedSec * 45f) * 0.14f else 0f
+        val landShake = sin(elapsedSec * 58f) * engine.landingShake * 0.22f
+        val totalShake = crashShake + landShake
+        val eyeX = engine.camX - 1.75f + totalShake
+        val eyeY = engine.camY + smoothEyeYOffset + totalShake
+        val eyeZ = (smoothEyeZ / engine.camZoom).coerceIn(7.8f, 17.5f)
+        val lookX = engine.camX + smoothLookAhead
         val lookY = engine.camY + 0.35f
 
         matrix.setLookAt(eyeX, eyeY, eyeZ, lookX, lookY, 0f)
@@ -209,13 +281,13 @@ internal class RaceGLRenderer(
             TrackType.FOREST -> 0.0098f
             else -> 0.0080f
         }
-        GLES20.glUniform3f(prog.uLightDir, 0.48f, 0.86f, 0.56f)
+        GLES20.glUniform3f(prog.uLightDir, 0.48f - sunsetFactor * 0.3f, 0.86f - nightFactor * 0.35f, 0.56f)
         GLES20.glUniform3f(prog.uCameraPos, eyeX, eyeY, eyeZ)
-        GLES20.glUniform3f(prog.uFogColor, fog.red, fog.green, fog.blue)
+        GLES20.glUniform3f(prog.uFogColor, fogBase.red, fogBase.green, fogBase.blue)
         GLES20.glUniform1f(prog.uFogDensity, fogDensity)
         when (trackType) {
             TrackType.CANYON -> {
-                GLES20.glUniform3f(prog.uAmbientTop, 1.0f, 0.86f, 0.72f)
+                GLES20.glUniform3f(prog.uAmbientTop, 1.0f, 0.86f - sunsetFactor * 0.16f, 0.72f - sunsetFactor * 0.25f)
                 GLES20.glUniform3f(prog.uAmbientBottom, 0.42f, 0.24f, 0.22f)
             }
             TrackType.VOLCANO -> {
@@ -231,7 +303,7 @@ internal class RaceGLRenderer(
                 GLES20.glUniform3f(prog.uAmbientBottom, 0.20f, 0.24f, 0.35f)
             }
             else -> {
-                GLES20.glUniform3f(prog.uAmbientTop, 0.92f, 0.96f, 1.0f)
+                GLES20.glUniform3f(prog.uAmbientTop, 0.92f + sunsetFactor * 0.08f, 0.96f - sunsetFactor * 0.20f, 1.0f - sunsetFactor * 0.35f)
                 GLES20.glUniform3f(prog.uAmbientBottom, 0.30f, 0.34f, 0.40f)
             }
         }
@@ -249,12 +321,105 @@ internal class RaceGLRenderer(
         uploadAndDraw(prog, mountainMesh)
 
         // 3. 3D Extruded Track, Cliff Wall, Props, & 500m Checkpoints
+        prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
         Matrix.setIdentityM(matrix.model, 0)
         uploadAndDraw(prog, trackMesh)
 
-        // 4. 3D Spinning Coins & Fuel Cans
         val minVisX = engine.camX - 24f
         val maxVisX = engine.camX + 54f
+
+        // 3a. Dynamic Flexing Wooden Suspension Bridges
+        buildActiveBridges(minVisX - 6f, maxVisX + 6f)
+        if (!bridgeMesh.isEmpty()) {
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, bridgeMesh)
+        }
+
+        // 3b. Animated Landmarks (spinning windmills & rotating lunar radar dishes)
+        for (anchor in animatedAnchors) {
+            if (anchor.x in minVisX..maxVisX) {
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, anchor.x, anchor.y, anchor.z)
+                if (anchor.type == 0) {
+                    Matrix.rotateM(matrix.model, 0, elapsedSec * 75f, 0f, 0f, 1f)
+                    uploadAndDraw(prog, windmillBladesMesh)
+                } else {
+                    Matrix.rotateM(matrix.model, 0, elapsedSec * 45f, 0f, 1f, 0f)
+                    uploadAndDraw(prog, radarDishMesh)
+                }
+            }
+        }
+
+        // 3c. Directional Ground Shadows under Trees, Houses & Checkpoints
+        if (!worldShadowMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.34f)
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, worldShadowMesh)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        // 3d. Shimmering Valley Lakes & Molten Lava Rivers
+        if (!liquidMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_LIQUID)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUniform1f(prog.uAlpha, if (trackType == TrackType.VOLCANO) 0.96f else 0.84f)
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, liquidMesh)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        // 3e. Persistent 3D Tire Tracks
+        if (engine.tireTracks.isNotEmpty()) {
+            tireTrackMesh.clear()
+            val trackCol = when (trackType) {
+                TrackType.ARCTIC -> Color(0xFF64748B)
+                TrackType.CANYON -> Color(0xFF451A03)
+                TrackType.VOLCANO -> Color(0xFF09090B)
+                else -> Color(0xFF1E293B)
+            }
+            val hl = 0.24f
+            val hw = 0.14f
+            for (mark in engine.tireTracks) {
+                if (mark.x in minVisX..maxVisX) {
+                    val tx = mark.ny
+                    val ty = -mark.nx
+                    val yBase = mark.y + 0.03f
+                    for (zSide in floatArrayOf(-vModel.wheelTrackZ, vModel.wheelTrackZ)) {
+                        tireTrackMesh.addQuad(
+                            mark.x - tx * hl, yBase - ty * hl, zSide + hw,
+                            mark.x + tx * hl, yBase + ty * hl, zSide + hw,
+                            mark.x + tx * hl, yBase + ty * hl, zSide - hw,
+                            mark.x - tx * hl, yBase - ty * hl, zSide - hw,
+                            trackCol
+                        )
+                    }
+                }
+            }
+            if (!tireTrackMesh.isEmpty()) {
+                prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glDepthMask(false)
+                GLES20.glUniform1f(prog.uAlpha, 0.42f)
+                Matrix.setIdentityM(matrix.model, 0)
+                uploadAndDraw(prog, tireTrackMesh)
+                GLES20.glDepthMask(true)
+                GLES20.glUniform1f(prog.uAlpha, 1.0f)
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
+        }
+
+        prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
+
+        // 4. 3D Spinning Coins, Fuel Cans, & Destructible Crates / Barrels
         val coinSpinDeg = elapsedSec * 150f
         for (coin in engine.coins) {
             if (!coin.collected && coin.x in minVisX..maxVisX) {
@@ -274,6 +439,13 @@ internal class RaceGLRenderer(
                 uploadAndDraw(prog, fuelMesh)
             }
         }
+        for (crate in engine.crates) {
+            if (!crate.smashed && crate.x in minVisX..maxVisX) {
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, crate.x, crate.y, 0f)
+                uploadAndDraw(prog, if (crate.isNitroBarrel) barrelMesh else crateMesh)
+            }
+        }
 
         // 5. Batched 3D Particles
         if (engine.particles.isNotEmpty()) {
@@ -287,7 +459,51 @@ internal class RaceGLRenderer(
             uploadAndDraw(prog, particleMesh)
         }
 
-        // 6. Player's Custom 3D Vehicle + Dynamic Ground Contact Shadow
+        // 5b. Ambient Biome Weather Particles (snow, embers, dust, fireflies, pollen)
+        buildWeatherParticles(elapsedSec)
+        if (!weatherMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.68f)
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, weatherMesh)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        // 5c. 3D Nitro Speed Streaks
+        if (hudSnap.isNitroActive) {
+            nitroStreakMesh.clear()
+            for (i in 0 until 6) {
+                val phase = ((elapsedSec * 4.5f + i * 0.37f) % 1f)
+                val sx = engine.x + 12f - phase * 24f
+                val sy = engine.y + ((i % 3) - 1) * 1.4f + sin(i * 2.1f) * 0.6f
+                val sz = if (i % 2 == 0) 1.55f else -1.65f
+                nitroStreakMesh.addBox(sx, sy, sz, 2.2f, 0.05f, 0.05f, Color(0xFF00E5FF), emissive = 0.95f)
+            }
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.72f)
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, nitroStreakMesh)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        // 6. Player's Custom 3D Vehicle + Dynamic Ground Contact Shadow + Headlights + Flex Antenna
+        val baseHeadlight = when (trackType) {
+            TrackType.ARCTIC, TrackType.VOLCANO, TrackType.MOON, TrackType.FOREST -> 0.28f
+            else -> 0.12f
+        }
+        val headlightIntensity = (baseHeadlight + nightFactor * 0.34f).coerceAtMost(0.58f)
+        val groundH = engine.terrain.heightAt(engine.x) +
+            (engine.terrain.bridgeAt(engine.x)?.let { engine.bridgeSagAt(engine.x, it) } ?: 0f)
         vModel.draw(
             shader = prog,
             matrix = matrix,
@@ -301,8 +517,77 @@ internal class RaceGLRenderer(
             wheelRotationRad = engine.wheelRotation,
             isNitroActive = hudSnap.isNitroActive,
             timeSec = elapsedSec,
-            groundYUnderVehicle = engine.terrain.heightAt(engine.x)
+            groundYUnderVehicle = groundH,
+            speedMs = abs(engine.vx),
+            headlightAlpha = headlightIntensity
         )
+    }
+
+    private fun buildActiveBridges(fromX: Float, toX: Float) {
+        bridgeMesh.clear()
+        val bridges = engine.terrain.bridgesInRange(fromX, toX)
+        if (bridges.isEmpty()) return
+        val plankColA = Color(0xFF92400E)
+        val plankColB = Color(0xFF78350F)
+        val ropeCol = Color(0xFF94A3B8)
+        for (bridge in bridges) {
+            val planks = 14
+            val span = bridge.xEnd - bridge.xStart
+            val step = span / planks
+            val cableMidX = (bridge.xStart + bridge.xEnd) * 0.5f
+            val cableMidY = (bridge.deckStartY + bridge.deckEndY) * 0.5f + 0.95f
+            for (i in 0 until planks) {
+                val px = bridge.xStart + (i + 0.5f) * step
+                val sag = engine.bridgeSagAt(px, bridge)
+                val py = bridge.deckYAt(px) + sag - 0.08f
+                bridgeMesh.addBox(px, py, 0f, step * 0.86f, 0.16f, 2.75f, if (i % 2 == 0) plankColA else plankColB)
+                // Vertical hanger cables connecting plank edges to main suspension cable
+                if (i % 2 == 0) {
+                    val cableY = if (px <= cableMidX) {
+                        val t = (px - bridge.xStart) / (cableMidX - bridge.xStart).coerceAtLeast(1f)
+                        (bridge.deckStartY + 2.25f) * (1f - t) + cableMidY * t
+                    } else {
+                        val t = (px - cableMidX) / (bridge.xEnd - cableMidX).coerceAtLeast(1f)
+                        cableMidY * (1f - t) + (bridge.deckEndY + 2.25f) * t
+                    }
+                    for (zSide in floatArrayOf(-1.55f, 1.55f)) {
+                        bridgeMesh.addBeam(px, py + 0.08f, zSide, px, cableY, zSide, 0.035f, ropeCol)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildWeatherParticles(elapsedSec: Float) {
+        weatherMesh.clear()
+        val (pColor, emissive, size) = when (trackType) {
+            TrackType.ARCTIC -> Triple(Color(0xFFF8FAFC), 0.75f, 0.11f)
+            TrackType.VOLCANO -> Triple(Color(0xFFFF6D00), 0.95f, 0.10f)
+            TrackType.CANYON -> Triple(Color(0xFFFDE68A), 0.35f, 0.09f)
+            TrackType.FOREST -> Triple(Color(0xFFBEF264), 0.92f, 0.09f)
+            TrackType.COUNTRYSIDE -> Triple(Color(0xFFFEF08A), 0.60f, 0.07f)
+            TrackType.MOON -> Triple(Color(0xFF94A3B8), 0.55f, 0.07f)
+        }
+        val spanX = 44f
+        val spanY = 18f
+        val originX = engine.camX - 18f
+        val originY = engine.camY - 5f
+
+        for (i in 0 until 32) {
+            val seedX = (i * 13.7f) % spanX
+            val seedY = (i * 7.3f) % spanY
+            val pz = -3.8f + (i % 7) * 1.15f
+            val (dx, dy) = when (trackType) {
+                TrackType.ARCTIC -> (-elapsedSec * (2.5f + (i % 3) * 0.7f)) to (-elapsedSec * (2.8f + (i % 4) * 0.6f))
+                TrackType.VOLCANO -> (sin(elapsedSec * 2f + i) * 0.8f) to (elapsedSec * (2.2f + (i % 3) * 0.6f))
+                TrackType.CANYON -> (-elapsedSec * (5.5f + (i % 3))) to (sin(elapsedSec * 1.5f + i) * 0.7f)
+                TrackType.FOREST -> (sin(elapsedSec * 1.2f + i * 0.9f) * 1.8f) to (cos(elapsedSec * 1.4f + i) * 1.2f)
+                else -> (-elapsedSec * 1.4f) to (-elapsedSec * 0.6f + sin(elapsedSec + i) * 0.6f)
+            }
+            val wx = originX + (((seedX + dx - originX) % spanX) + spanX) % spanX
+            val wy = originY + (((seedY + dy - originY) % spanY) + spanY) % spanY
+            weatherMesh.addBox(wx, wy, pz, size, size, size, pColor, emissive = emissive)
+        }
     }
 
     private fun uploadAndDraw(prog: ShaderProgram, mesh: MeshBuffer) {

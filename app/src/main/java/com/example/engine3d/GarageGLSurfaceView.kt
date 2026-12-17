@@ -148,7 +148,7 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
 
         val prog = shader ?: return
         val model = vehicleModel ?: return
-        prog.use()
+        prog.use(elapsedSec)
 
         val yawRad = Math.toRadians(userYawDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(userPitchDeg.toDouble()).toFloat()
@@ -206,7 +206,9 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
             wheelRotationRad = elapsedSec * 1.4f,
             isNitroActive = false,
             timeSec = elapsedSec,
-            groundYUnderVehicle = 0f
+            groundYUnderVehicle = 0f,
+            speedMs = 0f,
+            headlightAlpha = 0.16f
         )
     }
 

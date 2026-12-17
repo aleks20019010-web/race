@@ -10,4 +10,5 @@
     <string name="cd_pause_race">Pause race</string>
     <string name="cd_fuel_gauge">Fuel gauge</string>
     <string name="cd_coin_balance">Coin balance</string>
+    <string name="cd_camera_mode">Switch camera angle</string>
 </resources>

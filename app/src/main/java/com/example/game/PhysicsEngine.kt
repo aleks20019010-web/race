@@ -37,6 +37,13 @@ data class FloatingPopup(
     var maxLife: Float = 1.25f
 )
 
+data class TireTrackMark(
+    val x: Float,
+    val y: Float,
+    val nx: Float,
+    val ny: Float
+)
+
 data class RaceHudSnapshot(
     val distanceMeters: Long = 0L,
     val summitTargetMeters: Long = 10_000L,
@@ -52,6 +59,8 @@ data class RaceHudSnapshot(
     val isPaused: Boolean = false,
     val checkpointBanner: String? = null,
     val stuntAlert: String? = null,
+    val surfaceAlert: String? = null,
+    val timeOfDayLabel: String = "DAY",
     val endReason: String? = null
 )
 
@@ -118,22 +127,32 @@ class PhysicsEngine(
     var endReason: String? = null
         private set
 
-    // Camera smooth state
+    // Camera smooth state & impact shake
     var camX = x + 3.2f
     var camY = y + 1.2f
     var camZoom = 1f
+    var landingShake = 0f
 
     // World entities
     val coins = mutableListOf<CoinSpawn>()
     val fuels = mutableListOf<FuelSpawn>()
+    val crates = mutableListOf<CrateSpawn>()
     val particles = mutableListOf<Particle>()
     val popups = mutableListOf<FloatingPopup>()
+    val tireTracks = mutableListOf<TireTrackMark>()
+    private var lastTrackRearX = Float.NEGATIVE_INFINITY
+    private var lastTrackFrontX = Float.NEGATIVE_INFINITY
 
     private var generatedUntilX = 0f
     private var nextCoinId = 1
     private var nextFuelId = 1
+    private var nextCrateId = 1
     private var nextFuelTargetX = 88f
     private var smokeCooldown = 0f
+    private var boostPadTimer = 0f
+    private var boostPadCooldown = 0f
+    var currentSurfaceZone: SurfaceZoneType = SurfaceZoneType.NORMAL
+        private set
 
     // Controls
     var gasPressed = false
@@ -169,15 +188,37 @@ class PhysicsEngine(
                 nextFuelIdStart = nextFuelId,
                 nextFuelTargetX = nextFuelTargetX
             )
+            val newCrates = terrain.generateCratesChunk(
+                fromX = generatedUntilX,
+                toX = targetAhead + 80f,
+                nextCrateIdStart = nextCrateId
+            )
             coins.addAll(newCoins)
             fuels.addAll(newFuels)
+            crates.addAll(newCrates)
             nextCoinId += newCoins.size
             nextFuelId += newFuels.size
+            nextCrateId += newCrates.size
             nextFuelTargetX = updatedFuelTarget
             generatedUntilX = targetAhead + 80f
         }
         if (coins.size > 160) coins.removeAll { it.x < x - 45f }
         if (fuels.size > 20) fuels.removeAll { it.x < x - 45f }
+        if (crates.size > 30) crates.removeAll { it.x < x - 45f }
+    }
+
+    /**
+     * Dynamic suspension-bridge plank deflection underneath the vehicle's weight.
+     */
+    fun bridgeSagAt(px: Float, bridge: BridgeSpan): Float {
+        val span = (bridge.xEnd - bridge.xStart).coerceAtLeast(1f)
+        val edgeT = ((px - bridge.xStart) / span).coerceIn(0f, 1f)
+        val spanFlex = sin(edgeT * PI.toFloat())
+        val vehicleOnBridge = x in (bridge.xStart - 1.5f)..(bridge.xEnd + 1.5f)
+        if (!vehicleOnBridge) return 0f
+        val dist = abs(px - x)
+        val loadWeight = (1f - dist / 5.2f).coerceIn(0f, 1f)
+        return -0.40f * spanFlex * loadWeight
     }
 
     private fun stepPhysics(dt: Float) {
@@ -244,8 +285,19 @@ class PhysicsEngine(
         val frontNomX = frontAnchorX + downX * restLen
         val frontNomY = frontAnchorY + downY * restLen
 
-        val rearTerrain = terrain.sampleAt(rearNomX)
-        val frontTerrain = terrain.sampleAt(frontNomX)
+        if (boostPadTimer > 0f) boostPadTimer = (boostPadTimer - dt).coerceAtLeast(0f)
+        if (boostPadCooldown > 0f) boostPadCooldown = (boostPadCooldown - dt).coerceAtLeast(0f)
+        if (landingShake > 0f) landingShake = (landingShake - dt * 2.8f).coerceAtLeast(0f)
+
+        val rearTerrainRaw = terrain.sampleAt(rearNomX)
+        val frontTerrainRaw = terrain.sampleAt(frontNomX)
+        val rearBridge = terrain.bridgeAt(rearNomX)
+        val frontBridge = terrain.bridgeAt(frontNomX)
+        val rearSag = if (rearBridge != null) bridgeSagAt(rearNomX, rearBridge) else 0f
+        val frontSag = if (frontBridge != null) bridgeSagAt(frontNomX, frontBridge) else 0f
+
+        val rearTerrain = rearTerrainRaw.copy(height = rearTerrainRaw.height + rearSag)
+        val frontTerrain = frontTerrainRaw.copy(height = frontTerrainRaw.height + frontSag)
 
         val rearGroundContactY = rearTerrain.height + wheelR
         val frontGroundContactY = frontTerrain.height + wheelR
@@ -264,6 +316,20 @@ class PhysicsEngine(
         frontWheelX = frontNomX
         frontWheelY = if (frontGrounded) frontGroundContactY else frontNomY
 
+        // Detect active road surface zone (Ice, Mud, or Boost Pad)
+        val activeZone = if (rearGrounded || frontGrounded) {
+            terrain.surfaceZoneAt(x)?.type ?: SurfaceZoneType.NORMAL
+        } else {
+            SurfaceZoneType.NORMAL
+        }
+        currentSurfaceZone = activeZone
+        if (activeZone == SurfaceZoneType.BOOST_PAD && boostPadCooldown <= 0f) {
+            boostPadTimer = 1.05f
+            boostPadCooldown = 1.8f
+            spawnBurst(x, y - 0.1f, Color(0xFF00E5FF), 10)
+            popups.add(FloatingPopup(x, y + 1.2f, "BOOST PAD!", Color(0xFF00E5FF), 1.0f))
+        }
+
         var totalFx = 0f
         var totalFy = -trackType.gravity * mass
         var totalTorque = 0f
@@ -272,7 +338,7 @@ class PhysicsEngine(
         val dampingK = 15.5f * mass * suspensionKit.dampingScale * suspensionFactor
         val maxSpeedMs = (chassisType.maxSpeedKmh / 3.6f) * wheelType.speedMultiplier *
             (1f + (build.engineLevel - 1) * 0.052f)
-        val grip = wheelType.gripMultiplier * tiresFactor * trackType.gripMultiplier
+        val grip = wheelType.gripMultiplier * tiresFactor * trackType.gripMultiplier * activeZone.gripMultiplier
 
         fun applyWheelForces(
             grounded: Boolean,
@@ -323,8 +389,8 @@ class PhysicsEngine(
         applyWheelForces(rearGrounded, rearPenRaw, rearAnchorRX, rearAnchorRY, rearTerrain, true)
         applyWheelForces(frontGrounded, frontPenRaw, frontAnchorRX, frontAnchorRY, frontTerrain, driveMode.isAllWheelDrive)
 
-        if (effectiveNitro) {
-            val nitroThrust = 21.5f * mass * nitroPowerFactor
+        if (effectiveNitro || boostPadTimer > 0f) {
+            val nitroThrust = if (effectiveNitro) 21.5f * mass * nitroPowerFactor else 18.0f * mass
             totalFx += cosA * nitroThrust
             totalFy += sinA * nitroThrust
         }
@@ -360,6 +426,16 @@ class PhysicsEngine(
             if (effectiveGas && rearGrounded && !frontGrounded && !driveMode.isAllWheelDrive) {
                 totalTorque += 1.05f * mass
             }
+            if (wasAirborne && (currentAirTime >= 0.35f || vy < -7.2f)) {
+                spawnBurst(rearWheelX, rearWheelY - wheelR * 0.7f, trackType.groundCap, 6)
+                spawnBurst(frontWheelX, frontWheelY - wheelR * 0.7f, trackType.groundCap, 6)
+                // Metallic undercarriage sparks & camera shake on hard landings
+                if (vy < -6.8f || currentAirTime >= 0.65f) {
+                    landingShake = (abs(vy) / 14f).coerceIn(0.18f, 0.75f)
+                    spawnBurst(x, y - 0.15f, Color(0xFFFFD166), 8)
+                    spawnBurst(x + 0.25f, y - 0.15f, Color(0xFFFF6B1A), 6)
+                }
+            }
             if (wasAirborne && currentAirTime >= 0.72f) {
                 val airBonus = ((currentAirTime - 0.4f) * 180f).toLong().coerceAtLeast(50L)
                 airTimeBonusTotal += airBonus
@@ -379,10 +455,24 @@ class PhysicsEngine(
         }
         wasAirborne = airborne
 
+        // Record persistent 3D tire tread marks on ground
+        if (rearGrounded && abs(rearWheelX - lastTrackRearX) >= 0.55f) {
+            lastTrackRearX = rearWheelX
+            tireTracks.add(TireTrackMark(rearWheelX, rearTerrain.height, rearTerrain.normalX, rearTerrain.normalY))
+        }
+        if (frontGrounded && abs(frontWheelX - lastTrackFrontX) >= 0.55f) {
+            lastTrackFrontX = frontWheelX
+            tireTracks.add(TireTrackMark(frontWheelX, frontTerrain.height, frontTerrain.normalX, frontTerrain.normalY))
+        }
+        if (tireTracks.size > 140) {
+            tireTracks.subList(0, tireTracks.size - 140).clear()
+        }
+
         if (!airborne && aeroModule.downforceScale > 0f) {
             totalFy -= 0.09f * aeroModule.downforceScale * vx * abs(vx) * 0.05f
         }
-        totalFx -= vx * 0.14f * mass
+        val surfaceDrag = if (rearGrounded || frontGrounded) activeZone.dragMultiplier else 1.0f
+        totalFx -= vx * 0.14f * surfaceDrag * mass
         totalFy -= vy * 0.18f * mass
         val angDamping = (if (airborne) 2.2f else 6.8f) * mass
         totalTorque -= angularVel * angDamping
@@ -456,6 +546,27 @@ class PhysicsEngine(
                 }
             }
         }
+        for (crate in crates) {
+            if (!crate.smashed) {
+                val dx = crate.x - x
+                val dy = crate.y - y
+                if (abs(dx) < 1.38f && abs(dy) < 1.18f) {
+                    crate.smashed = true
+                    vx *= 0.93f
+                    landingShake = max(landingShake, 0.28f)
+                    if (crate.isNitroBarrel) {
+                        nitroCharge = (nitroCharge + 0.35f).coerceAtMost(1f)
+                        coinsCollected += 100L
+                        spawnBurst(crate.x, crate.y, Color(0xFF00E5FF), 14)
+                        popups.add(FloatingPopup(crate.x, crate.y + 0.8f, "NITRO BARREL +100", Color(0xFF00E5FF), 1.15f))
+                    } else {
+                        coinsCollected += 50L
+                        spawnBurst(crate.x, crate.y, Color(0xFFD97706), 12)
+                        popups.add(FloatingPopup(crate.x, crate.y + 0.8f, "SMASH +50", Color(0xFFFFC82C), 1.05f))
+                    }
+                }
+            }
+        }
 
         // Driver helmet / Roll Shield crash detection
         val headLocalX = -0.12f
@@ -521,17 +632,24 @@ class PhysicsEngine(
                     )
                 )
             }
-            if (rearGrounded && abs(vx) > 2.2f && (effectiveGas || effectiveBrake)) {
+            if ((rearGrounded || frontGrounded) && (abs(vx) > 2.0f && (effectiveGas || effectiveBrake))) {
+                val isSkidSmoke = (effectiveBrake && abs(vx) > 4.5f) || (effectiveGas && activeZone != SurfaceZoneType.NORMAL)
+                val sprayColor = when {
+                    activeZone == SurfaceZoneType.ICE -> Color(0xFFE0F2FE)
+                    activeZone == SurfaceZoneType.MUD -> Color(0xFF5C4033)
+                    isSkidSmoke -> Color(0xFFCBD5E1)
+                    else -> trackType.groundCap
+                }
                 particles.add(
                     Particle(
-                        x = rearWheelX,
-                        y = rearWheelY - wheelR * 0.75f,
-                        vx = -vx * 0.35f + (Math.random().toFloat() - 0.5f) * 2f,
-                        vy = 1.5f + Math.random().toFloat() * 1.8f,
-                        radius = 0.10f,
-                        life = 0.32f,
-                        maxLife = 0.32f,
-                        color = trackType.groundCap
+                        x = if (rearGrounded) rearWheelX else frontWheelX,
+                        y = (if (rearGrounded) rearWheelY else frontWheelY) - wheelR * 0.72f,
+                        vx = -vx * 0.35f + (Math.random().toFloat() - 0.5f) * 2.2f,
+                        vy = 1.6f + Math.random().toFloat() * 1.9f,
+                        radius = if (isSkidSmoke) 0.16f else 0.10f,
+                        life = if (isSkidSmoke) 0.42f else 0.32f,
+                        maxLife = if (isSkidSmoke) 0.42f else 0.32f,
+                        color = sprayColor
                     )
                 )
             }
@@ -598,10 +716,42 @@ class PhysicsEngine(
         }
     }
 
+    fun computeDayNightState(): Triple<Float, Float, String> {
+        if (trackType == TrackType.MOON) {
+            // Lunar eclipse cycle every 2400m
+            val cycle = ((x.coerceAtLeast(0f) % 2400f) / 2400f)
+            val eclipse = if (cycle in 0.55f..0.85f) {
+                sin(((cycle - 0.55f) / 0.30f) * PI.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            return Triple(eclipse * 0.85f, 0f, if (eclipse > 0.35f) "ECLIPSE" else "ORBIT")
+        }
+        val cycle = ((x.coerceAtLeast(0f) % 2400f) / 2400f)
+        // 0.00..0.38: Day, 0.38..0.55: Sunset, 0.55..0.86: Night, 0.86..1.00: Dawn
+        val nightFactor = when {
+            cycle < 0.38f -> 0f
+            cycle < 0.55f -> ((cycle - 0.38f) / 0.17f).coerceIn(0f, 1f)
+            cycle < 0.86f -> 1f
+            else -> (1f - (cycle - 0.86f) / 0.14f).coerceIn(0f, 1f)
+        }
+        val sunsetFactor = when {
+            cycle in 0.33f..0.60f -> sin(((cycle - 0.33f) / 0.27f) * PI.toFloat()).coerceIn(0f, 1f)
+            cycle >= 0.84f -> sin(((cycle - 0.84f) / 0.16f) * PI.toFloat()).coerceIn(0f, 1f) * 0.75f
+            else -> 0f
+        }
+        val label = when {
+            nightFactor > 0.62f -> "NIGHT"
+            sunsetFactor > 0.38f && cycle < 0.70f -> "SUNSET"
+            sunsetFactor > 0.35f -> "DAWN"
+            else -> "DAY"
+        }
+        return Triple(nightFactor, sunsetFactor, label)
+    }
+
     fun snapshotHud(): RaceHudSnapshot {
         val speedMs = sqrt(vx * vx + vy * vy)
         val speedKmh = (speedMs * 3.6f).coerceAtMost(199f)
         val fuelFrac = (fuelRemaining / max(1f, fuelSecondsTotal)).coerceIn(0f, 1f)
+        val (_, _, todLabel) = computeDayNightState()
         return RaceHudSnapshot(
             distanceMeters = maxDistance.toLong().coerceAtLeast(0L),
             summitTargetMeters = trackType.summitDistanceMeters,
@@ -612,11 +762,13 @@ class PhysicsEngine(
             nitroFraction = nitroCharge.coerceIn(0f, 1f),
             speedKmh = speedKmh,
             rpmFraction = (speedKmh / 120f).coerceIn(0.08f, 1f),
-            isNitroActive = nitroPressed && fuelRemaining > 0f && nitroCharge > 0.03f,
+            isNitroActive = (nitroPressed && fuelRemaining > 0f && nitroCharge > 0.03f) || boostPadTimer > 0f,
             isLowFuel = fuelFrac < 0.25f,
             isPaused = paused,
             checkpointBanner = if (checkpointBannerTimer > 0f) checkpointBannerText else null,
             stuntAlert = popups.lastOrNull()?.text,
+            surfaceAlert = currentSurfaceZone.label.takeIf { it.isNotEmpty() },
+            timeOfDayLabel = todLabel,
             endReason = endReason
         )
     }

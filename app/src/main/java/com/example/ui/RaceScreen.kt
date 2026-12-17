@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CustomBuild
 import com.example.data.TrackType
+import com.example.engine3d.CameraMode
 import com.example.engine3d.RaceEngineController
 import com.example.engine3d.RaceGLSurfaceView
 import com.example.game.RaceHudSnapshot
@@ -97,6 +99,7 @@ fun RaceScreen(
     var brakeDown by remember(runSeed) { mutableStateOf(false) }
     var nitroDown by remember(runSeed) { mutableStateOf(false) }
     var pausedUi by remember(runSeed) { mutableStateOf(false) }
+    var cameraMode by remember { mutableStateOf(CameraMode.STANDARD) }
 
     val controller = remember(build, trackType, runSeed) {
         RaceEngineController(
@@ -119,11 +122,12 @@ fun RaceScreen(
         )
     }
 
-    LaunchedEffect(gasDown, brakeDown, nitroDown, pausedUi, controller) {
+    LaunchedEffect(gasDown, brakeDown, nitroDown, pausedUi, cameraMode, controller) {
         controller.gasPressed = gasDown
         controller.brakePressed = brakeDown
         controller.nitroPressed = nitroDown
         controller.paused = pausedUi
+        controller.cameraMode = cameraMode
     }
 
     BackHandler {
@@ -161,6 +165,11 @@ fun RaceScreen(
                     trackType = trackType,
                     hud = hud,
                     bestDistance = bestDistance,
+                    cameraMode = cameraMode,
+                    onCameraClick = {
+                        cameraMode = cameraMode.next()
+                        controller.cameraMode = cameraMode
+                    },
                     onPauseClick = {
                         if (hud.endReason == null) {
                             pausedUi = !pausedUi
@@ -192,7 +201,32 @@ fun RaceScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = hud.stuntAlert != null && hud.checkpointBanner == null,
+                    visible = hud.surfaceAlert != null && hud.checkpointBanner == null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    val zoneAccent = when (hud.surfaceAlert) {
+                        "ICE" -> Color(0xFF7DD3FC)
+                        "MUD" -> SunsetOrange
+                        else -> TurboCyan
+                    }
+                    Surface(
+                        color = AsphaltDeep.copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(50.dp),
+                        modifier = Modifier.border(1.dp, zoneAccent, RoundedCornerShape(50.dp))
+                    ) {
+                        Text(
+                            text = hud.surfaceAlert.orEmpty(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = zoneAccent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = hud.stuntAlert != null && hud.checkpointBanner == null && hud.surfaceAlert == null,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -509,6 +543,8 @@ private fun RaceTopHud(
     trackType: TrackType,
     hud: RaceHudSnapshot,
     bestDistance: Long,
+    cameraMode: CameraMode,
+    onCameraClick: () -> Unit,
     onPauseClick: () -> Unit
 ) {
     val summitFrac = (hud.distanceMeters.toFloat() / hud.summitTargetMeters.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
@@ -608,7 +644,7 @@ private fun RaceTopHud(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = trackType.displayName.uppercase(),
+                        text = "${trackType.displayName.uppercase()} • ${hud.timeOfDayLabel}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TurboCyan
                     )
@@ -653,6 +689,36 @@ private fun RaceTopHud(
                         text = "${formatNumber(bestDistance)}m",
                         style = MaterialTheme.typography.labelLarge,
                         color = TrophyGold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                onClick = onCameraClick,
+                color = AsphaltDeep.copy(alpha = 0.80f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .border(1.dp, TurboCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .testTag("camera_mode_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = stringResource(R.string.cd_camera_mode),
+                        tint = TurboCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = cameraMode.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
                     )
                 }
             }

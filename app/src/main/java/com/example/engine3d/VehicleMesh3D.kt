@@ -44,6 +44,7 @@ class Vehicle3DModel(val build: CustomBuild) {
         green = (paintColor.green * 0.65f).coerceIn(0f, 1f),
         blue = (paintColor.blue * 0.65f).coerceIn(0f, 1f)
     )
+    private val decalAccent = Color(0xFFF8FAFC)
     private val carbonBlack = Color(0xFF151B26)
     private val darkMetal = Color(0xFF232E42)
     private val silverMetal = Color(0xFFD6E0EE)
@@ -54,8 +55,10 @@ class Vehicle3DModel(val build: CustomBuild) {
     private val strutMesh = MeshBuffer()
     private val flameMesh = MeshBuffer()
     private val shadowMesh = MeshBuffer()
+    private val headlightBeamMesh = MeshBuffer()
+    private val antennaMesh = MeshBuffer()
 
-    private val wheelTrackZ: Float = when (chassisType) {
+    val wheelTrackZ: Float = when (chassisType) {
         ChassisType.MONSTER -> 0.88f
         ChassisType.LUNAR -> 0.86f
         ChassisType.BAJA -> 0.80f
@@ -68,6 +71,8 @@ class Vehicle3DModel(val build: CustomBuild) {
         buildCoiloverStrutMesh()
         buildFlameMesh()
         buildShadowMesh()
+        buildHeadlightBeams()
+        buildAntennaMesh()
     }
 
     private fun buildChassisMesh() {
@@ -88,38 +93,39 @@ class Vehicle3DModel(val build: CustomBuild) {
             topSx = w * 0.90f, topSz = bodyDepth * 0.86f,
             height = h * 0.18f, color = carbonBlack
         )
-        // Angled front aluminum bash plate
         chassisMesh.addTaperedBox(
             cx = halfW * 0.88f, bottomY = -h * 0.18f, cz = 0f,
             bottomSx = 0.22f, bottomSz = bodyDepth * 0.80f,
             topSx = 0.28f, topSz = bodyDepth * 0.88f,
             height = h * 0.22f, topOffsetX = 0.10f, color = silverMetal
         )
-        // Rear bumper bar
         chassisMesh.addBox(-halfW * 0.92f, -h * 0.04f, 0f, 0.16f, h * 0.18f, bodyDepth * 0.88f, darkMetal)
+
+        // Rear rubber mudflaps on both sides
+        for (side in floatArrayOf(-1f, 1f)) {
+            chassisMesh.addBox(-halfW * 0.86f, -h * 0.18f, side * wheelTrackZ * 0.92f, 0.06f, 0.26f, 0.34f, carbonBlack)
+        }
 
         when (chassisType) {
             ChassisType.BUGGY -> {
-                // Sculpted wedge lower tub + tapered nose
                 chassisMesh.addTaperedBox(
                     cx = -w * 0.04f, bottomY = -h * 0.04f, cz = 0f,
                     bottomSx = w * 0.78f, bottomSz = bodyDepth * 0.92f,
                     topSx = w * 0.68f, topSz = bodyDepth * 0.82f,
                     height = h * 0.34f, topOffsetX = -w * 0.03f, color = paintColor
                 )
-                // Sloped desert buggy nose cone
                 chassisMesh.addTaperedBox(
                     cx = w * 0.30f, bottomY = -h * 0.02f, cz = 0f,
                     bottomSx = w * 0.36f, bottomSz = bodyDepth * 0.78f,
                     topSx = w * 0.28f, topSz = bodyDepth * 0.56f,
                     height = h * 0.24f, topOffsetX = -0.08f, color = paintDark
                 )
-                // Racing number plate & twin round rally pod lamps on nose
-                chassisMesh.addBox(w * 0.22f, h * 0.22f, 0f, 0.26f, 0.04f, 0.34f, Color.White)
+                // White hood decal + side racing numbers
+                chassisMesh.addBox(w * 0.22f, h * 0.22f, 0f, 0.28f, 0.04f, 0.36f, decalAccent)
                 for (side in floatArrayOf(-1f, 1f)) {
                     chassisMesh.addCylinderZ(w * 0.38f, h * 0.24f, side * 0.20f, 0.10f, 0.10f, 10, darkMetal, Color(0xFFFFF59D), 0.95f)
+                    chassisMesh.addBox(-0.02f, h * 0.12f, side * bodyDepth * 0.45f, 0.44f, 0.18f, 0.04f, decalAccent)
                 }
-                // Exposed tubular roll cage with cross braces & roof visor
                 for (side in floatArrayOf(-1f, 1f)) {
                     val zPos = side * bodyDepth * 0.42f
                     chassisMesh.addBeam(-w * 0.36f, h * 0.22f, zPos, -w * 0.12f, h * 0.82f, zPos, 0.085f, darkMetal)
@@ -133,20 +139,22 @@ class Vehicle3DModel(val build: CustomBuild) {
                     topSx = w * 0.26f, topSz = bodyDepth * 0.82f,
                     height = 0.08f, color = paintColor
                 )
-                // Exposed V-twin engine block + chrome exhaust headers
                 chassisMesh.addBox(-w * 0.34f, h * 0.30f, 0f, 0.42f, 0.32f, 0.56f, silverMetal)
                 chassisMesh.addBox(-w * 0.34f, h * 0.48f, 0f, 0.28f, 0.10f, 0.44f, Color(0xFFFF3B5C))
             }
 
             ChassisType.BAJA -> {
-                // Widebody trophy truck lower shell + side vents
                 chassisMesh.addTaperedBox(
                     cx = 0f, bottomY = -h * 0.04f, cz = 0f,
                     bottomSx = w * 0.94f, bottomSz = bodyDepth * 0.98f,
                     topSx = w * 0.90f, topSz = bodyDepth * 0.94f,
                     height = h * 0.38f, color = paintColor
                 )
-                // Flared front & rear fender arches
+                // Side racing vinyl stripe & door number square
+                for (side in floatArrayOf(-1f, 1f)) {
+                    chassisMesh.addBox(-0.04f, h * 0.16f, side * bodyDepth * 0.48f, w * 0.78f, 0.08f, 0.04f, decalAccent)
+                    chassisMesh.addBox(0.08f, h * 0.18f, side * bodyDepth * 0.49f, 0.36f, 0.22f, 0.04f, Color(0xFFFFC82C))
+                }
                 for (fx in floatArrayOf(-w * 0.32f, w * 0.34f)) {
                     chassisMesh.addTaperedBox(
                         cx = fx, bottomY = h * 0.20f, cz = 0f,
@@ -155,7 +163,6 @@ class Vehicle3DModel(val build: CustomBuild) {
                         height = 0.18f, color = paintDark
                     )
                 }
-                // Sloped Trophy cab + angled windshield
                 chassisMesh.addTaperedBox(
                     cx = w * 0.05f, bottomY = h * 0.34f, cz = 0f,
                     bottomSx = w * 0.48f, bottomSz = bodyDepth * 0.90f,
@@ -168,59 +175,50 @@ class Vehicle3DModel(val build: CustomBuild) {
                     topSx = 0.10f, topSz = bodyDepth * 0.72f,
                     height = h * 0.34f, topOffsetX = -0.07f, color = glassTint, emissive = 0.22f
                 )
-                // Roof 5-pod LED lightbar
                 chassisMesh.addBox(w * 0.10f, h * 0.82f, 0f, 0.14f, 0.11f, bodyDepth * 0.76f, darkMetal)
                 chassisMesh.addBox(w * 0.14f, h * 0.82f, 0f, 0.08f, 0.08f, bodyDepth * 0.70f, Color(0xFFFFF59D), 0.95f)
-                // Full-size angled spare tire + bypass shock rack in rear bed
                 chassisMesh.addCylinderZ(-w * 0.30f, h * 0.44f, 0f, 0.34f, 0.26f, 14, Color(0xFF1A1F29), silverMetal)
-                // Front steel bullbar
                 chassisMesh.addBox(halfW * 0.96f, h * 0.06f, 0f, 0.12f, 0.26f, bodyDepth * 0.74f, silverMetal)
             }
 
             ChassisType.MONSTER -> {
-                // High-clearance armored SUV truck + rugged wheel flares
                 chassisMesh.addTaperedBox(
                     cx = 0f, bottomY = 0f, cz = 0f,
                     bottomSx = w * 0.94f, bottomSz = bodyDepth * 1.02f,
                     topSx = w * 0.92f, topSz = bodyDepth * 0.96f,
                     height = h * 0.44f, color = paintColor
                 )
-                // Heavy armored lower body cladding
                 chassisMesh.addBox(0f, h * 0.04f, 0f, w * 0.96f, h * 0.16f, bodyDepth * 1.06f, carbonBlack)
-                // Sculpted cabin greenhouse
+                for (side in floatArrayOf(-1f, 1f)) {
+                    chassisMesh.addBox(0f, h * 0.26f, side * bodyDepth * 0.50f, w * 0.74f, 0.10f, 0.04f, Color(0xFFFFC82C))
+                }
                 chassisMesh.addTaperedBox(
                     cx = -w * 0.03f, bottomY = h * 0.42f, cz = 0f,
                     bottomSx = w * 0.56f, bottomSz = bodyDepth * 0.90f,
                     topSx = w * 0.44f, topSz = bodyDepth * 0.80f,
                     height = h * 0.42f, topOffsetX = -0.02f, color = paintColor
                 )
-                // Front & side tinted armored glass
                 chassisMesh.addTaperedBox(
                     cx = w * 0.20f, bottomY = h * 0.44f, cz = 0f,
                     bottomSx = 0.14f, bottomSz = bodyDepth * 0.80f,
                     topSx = 0.10f, topSz = bodyDepth * 0.72f,
                     height = h * 0.34f, topOffsetX = -0.06f, color = glassTint, emissive = 0.20f
                 )
-                // Vertical twin chrome exhaust stacks behind cab
                 for (side in floatArrayOf(-1f, 1f)) {
                     chassisMesh.addCylinderY(-w * 0.30f, h * 0.40f, side * bodyDepth * 0.44f, 0.065f, 0.075f, h * 0.58f, 10, silverMetal)
                 }
-                // Roof rack + amber spotlamps
                 chassisMesh.addBox(-w * 0.02f, h * 0.87f, 0f, 0.48f, 0.08f, bodyDepth * 0.76f, darkMetal)
                 chassisMesh.addBox(w * 0.18f, h * 0.90f, 0f, 0.10f, 0.10f, bodyDepth * 0.68f, Color(0xFFFFC82C), 0.90f)
-                // Heavy front winch bumper
                 chassisMesh.addBox(halfW * 0.98f, h * 0.02f, 0f, 0.22f, 0.30f, bodyDepth * 0.88f, silverMetal)
             }
 
             ChassisType.RALLY -> {
-                // Widebody tarmac/gravel aero coupe + front carbon splitter + rear diffuser
                 chassisMesh.addTaperedBox(
                     cx = 0f, bottomY = -h * 0.04f, cz = 0f,
                     bottomSx = w * 0.96f, bottomSz = bodyDepth * 1.04f,
                     topSx = w * 0.92f, topSz = bodyDepth * 0.94f,
                     height = h * 0.34f, color = paintColor
                 )
-                // Low front splitter & aggressive hood slope
                 chassisMesh.addBox(halfW * 0.92f, -h * 0.06f, 0f, 0.32f, 0.06f, bodyDepth * 1.08f, carbonBlack)
                 chassisMesh.addTaperedBox(
                     cx = w * 0.32f, bottomY = h * 0.12f, cz = 0f,
@@ -228,7 +226,6 @@ class Vehicle3DModel(val build: CustomBuild) {
                     topSx = w * 0.26f, topSz = bodyDepth * 0.82f,
                     height = h * 0.18f, topOffsetX = -0.06f, color = paintColor
                 )
-                // Sleek coupe greenhouse + wrap-around windshield
                 chassisMesh.addTaperedBox(
                     cx = -w * 0.04f, bottomY = h * 0.28f, cz = 0f,
                     bottomSx = w * 0.50f, bottomSz = bodyDepth * 0.86f,
@@ -241,63 +238,57 @@ class Vehicle3DModel(val build: CustomBuild) {
                     topSx = 0.10f, topSz = bodyDepth * 0.66f,
                     height = h * 0.30f, topOffsetX = -0.07f, color = glassTint, emissive = 0.28f
                 )
-                // Roof intake scoop + dual white racing stripes
                 chassisMesh.addTaperedBox(
                     cx = -w * 0.02f, bottomY = h * 0.66f, cz = 0f,
                     bottomSx = 0.26f, bottomSz = 0.26f,
                     topSx = 0.20f, topSz = 0.22f,
                     height = 0.10f, color = carbonBlack
                 )
-                chassisMesh.addBox(w * 0.22f, h * 0.31f, -0.14f, w * 0.42f, 0.03f, 0.10f, Color.White)
-                chassisMesh.addBox(w * 0.22f, h * 0.31f, 0.14f, w * 0.42f, 0.03f, 0.10f, Color.White)
+                // Twin top rally stripes + side racing number decals
+                chassisMesh.addBox(w * 0.22f, h * 0.31f, -0.14f, w * 0.42f, 0.03f, 0.10f, decalAccent)
+                chassisMesh.addBox(w * 0.22f, h * 0.31f, 0.14f, w * 0.42f, 0.03f, 0.10f, decalAccent)
+                for (side in floatArrayOf(-1f, 1f)) {
+                    chassisMesh.addBox(0f, h * 0.15f, side * bodyDepth * 0.49f, 0.46f, 0.20f, 0.04f, decalAccent)
+                    chassisMesh.addBox(-0.38f, h * 0.15f, side * bodyDepth * 0.49f, 0.24f, 0.08f, 0.04f, Color(0xFF00E5FF))
+                }
             }
 
             ChassisType.LUNAR -> {
-                // Multi-faceted lunar rover hull + gold thermal foil + cyan gyro core + glass dome
                 chassisMesh.addTaperedBox(
                     cx = 0f, bottomY = -h * 0.04f, cz = 0f,
                     bottomSx = w * 0.90f, bottomSz = bodyDepth * 0.98f,
                     topSx = w * 0.96f, topSz = bodyDepth * 1.04f,
                     height = h * 0.34f, color = paintColor
                 )
-                // Gold Kapton thermal blanket aft module
                 chassisMesh.addTaperedBox(
                     cx = -w * 0.26f, bottomY = h * 0.28f, cz = 0f,
                     bottomSx = w * 0.38f, bottomSz = bodyDepth * 0.88f,
                     topSx = w * 0.32f, topSz = bodyDepth * 0.78f,
                     height = h * 0.28f, color = Color(0xFFFFC82C)
                 )
-                // Glowing cyan fusion core + side RCS thrusters
                 chassisMesh.addCylinderZ(0f, h * 0.14f, 0f, 0.20f, bodyDepth * 1.08f, 12, Color(0xFF00E5FF), Color(0xFF00E5FF), 0.90f)
-                // Curved astronaut glass cockpit dome
                 chassisMesh.addSphere(w * 0.14f, h * 0.46f, 0f, 0.42f, 0.34f, bodyDepth * 0.38f, 7, 12, glassTint, 0.30f)
-                // Rotating radar dish mast
                 chassisMesh.addCylinderY(-w * 0.36f, h * 0.52f, -0.24f, 0.04f, 0.03f, 0.48f, 8, silverMetal)
                 chassisMesh.addSphere(-w * 0.38f, h * 1.02f, -0.24f, 0.18f, 0.10f, 0.18f, 5, 8, Color(0xFF00E5FF), 0.75f)
             }
         }
 
-        // 4x4 AWD gold front diff & transfer housing
         if (driveMode.isAllWheelDrive) {
             chassisMesh.addBox(w * 0.33f, -h * 0.20f, 0f, 0.30f, 0.16f, bodyDepth * 0.74f, Color(0xFFFFC82C))
         }
 
-        // Cockpit Seat, Steering Wheel & Sculpted Driver Helmet
+        // Cockpit Seat, Steering Wheel & Driver Helmet
         val helmX = -0.10f
         val helmY = h * 0.64f
-        // Racing bucket seat
         chassisMesh.addBox(helmX - 0.16f, helmY - 0.20f, 0f, 0.10f, 0.44f, 0.34f, carbonBlack)
-        // Driver racing suit shoulders
         chassisMesh.addTaperedBox(
             cx = helmX - 0.02f, bottomY = helmY - 0.32f, cz = 0f,
             bottomSx = 0.26f, bottomSz = 0.36f,
             topSx = 0.20f, topSz = 0.30f,
             height = 0.22f, color = darkMetal
         )
-        // Steering wheel
         chassisMesh.addBeam(helmX + 0.16f, helmY - 0.24f, 0f, helmX + 0.28f, helmY - 0.14f, 0f, 0.05f, silverMetal)
         chassisMesh.addCylinderZ(helmX + 0.16f, helmY - 0.14f, 0f, 0.12f, 0.04f, 10, carbonBlack, darkMetal)
-        // Smooth rounded helmet + glossy cyan visor
         chassisMesh.addSphere(helmX, helmY, 0f, 0.19f, 0.19f, 0.17f, 7, 12, Color(0xFFF8FAFC))
         chassisMesh.addSphere(helmX + 0.09f, helmY + 0.01f, 0f, 0.13f, 0.10f, 0.15f, 5, 10, Color(0xFF00E5FF), 0.45f)
 
@@ -315,7 +306,6 @@ class Vehicle3DModel(val build: CustomBuild) {
                 for (side in floatArrayOf(-1f, 1f)) {
                     val zP = side * bodyDepth * 0.30f
                     chassisMesh.addBeam(-halfW * 0.72f, h * 0.26f, zP, -halfW * 0.96f, h * 0.82f, zP, 0.065f, carbonBlack)
-                    // Sculpted wing endplates
                     chassisMesh.addTaperedBox(
                         cx = -halfW * 0.98f, bottomY = h * 0.72f, cz = side * bodyDepth * 0.52f,
                         bottomSx = 0.48f, bottomSz = 0.05f,
@@ -323,7 +313,6 @@ class Vehicle3DModel(val build: CustomBuild) {
                         height = 0.24f, topOffsetX = -0.04f, color = paintColor
                     )
                 }
-                // Dual-element GT wing blades
                 chassisMesh.addBox(-halfW * 0.96f, h * 0.80f, 0f, 0.38f, 0.05f, bodyDepth * 1.04f, carbonBlack)
                 chassisMesh.addBox(-halfW * 1.04f, h * 0.88f, 0f, 0.22f, 0.04f, bodyDepth * 1.02f, darkMetal)
             }
@@ -382,17 +371,12 @@ class Vehicle3DModel(val build: CustomBuild) {
         }
         val rimEmissive = if (wheelType == WheelType.GYRO_NEON) 0.78f else 0f
 
-        // Outer smooth tire carcass + inner sidewall step
         wheelMesh.addCylinderZ(0f, 0f, 0f, r, width, 20, tireColor, sideWallColor)
-        // Alloy rim barrel + metallic disc face
         wheelMesh.addCylinderZ(0f, 0f, 0f, r * 0.58f, width + 0.02f, 14, Color(0xFF475569), rimColor, rimEmissive)
-        // Visible brake rotor & orange caliper inside rim
         wheelMesh.addCylinderZ(0f, 0f, 0f, r * 0.42f, width + 0.03f, 12, silverMetal, Color(0xFF94A3B8))
         wheelMesh.addBox(r * 0.28f, r * 0.12f, width * 0.49f, r * 0.18f, r * 0.24f, 0.05f, Color(0xFFFF6B1A))
-        // Center hubcap + lug ring
         wheelMesh.addCylinderZ(0f, 0f, 0f, r * 0.16f, width + 0.07f, 8, darkMetal, rimColor, rimEmissive)
 
-        // 5 sculpted spokes on both outer and inner faces
         val spokes = 5
         for (i in 0 until spokes) {
             val a = (i.toFloat() / spokes) * 2f * PI.toFloat()
@@ -402,7 +386,6 @@ class Vehicle3DModel(val build: CustomBuild) {
             wheelMesh.addBeam(0f, 0f, -width * 0.515f, sx, sy, -width * 0.515f, r * 0.13f, darkMetal)
         }
 
-        // Deep 3D tread lugs / ice studs around tire circumference
         val lugs = when (wheelType) {
             WheelType.SLICK -> 0
             WheelType.MONSTER_KNOBBY -> 14
@@ -430,10 +413,8 @@ class Vehicle3DModel(val build: CustomBuild) {
             SuspensionKit.LONG_TRAVEL -> Color(0xFFFF6B1A)
             SuspensionKit.TRACK_STIFF -> Color(0xFF00E5FF)
         }
-        // Lower chrome piston shaft (0..0.55) + upper anodized shock body (0.45..1.0)
         strutMesh.addCylinderY(0f, 0.0f, 0f, 0.045f, 0.045f, 0.58f, 8, silverMetal)
         strutMesh.addCylinderY(0f, 0.48f, 0f, 0.075f, 0.075f, 0.52f, 8, darkMetal)
-        // Stacked coil spring rings along strut
         for (c in 0..4) {
             val cy = 0.24f + c * 0.12f
             strutMesh.addRingY(0f, cy, 0f, 0.095f, 0.024f, 8, springColor)
@@ -454,9 +435,9 @@ class Vehicle3DModel(val build: CustomBuild) {
 
     private fun buildShadowMesh() {
         shadowMesh.clear()
-        val w = chassisType.chassisWidth * 0.92f
-        val d = wheelTrackZ * 2.2f
-        val c = Color(0xFF05070C)
+        val w = chassisType.chassisWidth * 0.96f
+        val d = wheelTrackZ * 2.25f
+        val c = Color(0xFF04060B)
         shadowMesh.addQuad(
             -w * 0.5f, 0.01f, d * 0.5f,
             w * 0.5f, 0.01f, d * 0.5f,
@@ -464,6 +445,47 @@ class Vehicle3DModel(val build: CustomBuild) {
             -w * 0.5f, 0.01f, -d * 0.5f,
             c
         )
+    }
+
+    private fun buildHeadlightBeams() {
+        headlightBeamMesh.clear()
+        val halfW = chassisType.chassisWidth * 0.5f
+        val h = chassisType.chassisHeight
+        val bodyDepth = when (chassisType) {
+            ChassisType.MONSTER, ChassisType.LUNAR -> 1.28f
+            ChassisType.BAJA -> 1.20f
+            else -> 1.12f
+        }
+        val beamCol = Color(0xFFFFF8C5)
+        for (side in floatArrayOf(-1f, 1f)) {
+            val zC = side * bodyDepth * 0.33f
+            val xStart = halfW * 0.96f
+            val xEnd = xStart + 6.4f
+            val yStart = h * 0.08f
+            val yEnd = yStart - 0.45f
+            // Horizontal & angled volumetric cone facets
+            headlightBeamMesh.addQuad(
+                xStart, yStart + 0.05f, zC - 0.10f,
+                xStart, yStart + 0.05f, zC + 0.10f,
+                xEnd, yEnd + 0.55f, zC + 0.82f,
+                xEnd, yEnd + 0.55f, zC - 0.82f,
+                beamCol, emissive = 1.0f
+            )
+            headlightBeamMesh.addQuad(
+                xStart, yStart - 0.06f, zC + 0.10f,
+                xStart, yStart + 0.06f, zC + 0.10f,
+                xEnd, yEnd + 0.65f, zC + 0.78f,
+                xEnd, yEnd - 0.75f, zC + 0.78f,
+                beamCol, emissive = 1.0f
+            )
+        }
+    }
+
+    private fun buildAntennaMesh() {
+        antennaMesh.clear()
+        // Origin at base of whip antenna; stretches 0.95m along +Y
+        antennaMesh.addCylinderY(0f, 0f, 0f, 0.025f, 0.012f, 0.95f, 6, carbonBlack)
+        antennaMesh.addSphere(0f, 0.97f, 0f, 0.055f, 0.055f, 0.055f, 4, 6, Color(0xFFFF6B1A), 0.95f)
     }
 
     fun draw(
@@ -479,7 +501,9 @@ class Vehicle3DModel(val build: CustomBuild) {
         wheelRotationRad: Float,
         isNitroActive: Boolean,
         timeSec: Float,
-        groundYUnderVehicle: Float? = null
+        groundYUnderVehicle: Float? = null,
+        speedMs: Float = 0f,
+        headlightAlpha: Float = 0.14f
     ) {
         val angleDeg = angleRad * (180f / PI.toFloat())
         val wheelDeg = -wheelRotationRad * (180f / PI.toFloat())
@@ -488,11 +512,12 @@ class Vehicle3DModel(val build: CustomBuild) {
         if (groundYUnderVehicle != null) {
             val heightAbove = (chassisY - groundYUnderVehicle).coerceIn(0.2f, 5.5f)
             val shadowAlpha = (0.46f - heightAbove * 0.07f).coerceIn(0.10f, 0.44f)
+            shader.setMaterialMode(ShaderProgram.MAT_EFFECT)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glUniform1f(shader.uAlpha, shadowAlpha)
             Matrix.setIdentityM(matrix.model, 0)
-            Matrix.translateM(matrix.model, 0, chassisX, groundYUnderVehicle + 0.02f, 0f)
+            Matrix.translateM(matrix.model, 0, chassisX, groundYUnderVehicle + 0.03f, 0f)
             val slopeDeg = atan2(frontWheelY - rearWheelY, (frontWheelX - rearWheelX).coerceAtLeast(0.4f)) * (180f / PI.toFloat())
             Matrix.rotateM(matrix.model, 0, slopeDeg, 0f, 0f, 1f)
             uploadAndDraw(shader, matrix, shadowMesh)
@@ -500,11 +525,25 @@ class Vehicle3DModel(val build: CustomBuild) {
             GLES20.glDisable(GLES20.GL_BLEND)
         }
 
-        // 1. Sculpted 3D Chassis Body
+        // 1. Sculpted 3D Chassis, Wheels, Struts & Flexing Antenna with Clearcoat Shader
+        shader.setMaterialMode(ShaderProgram.MAT_VEHICLE)
+
         Matrix.setIdentityM(matrix.model, 0)
         Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
         Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
         uploadAndDraw(shader, matrix, chassisMesh)
+
+        // Dynamic flexing whip antenna mounted on rear deck
+        val antLocalX = -chassisType.chassisWidth * 0.36f
+        val antLocalY = chassisType.chassisHeight * 0.34f
+        val antLocalZ = -0.36f
+        val flexDeg = (speedMs * 2.1f).coerceIn(-12f, 44f) + sin(timeSec * 14f) * 3.5f
+        Matrix.setIdentityM(matrix.model, 0)
+        Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+        Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+        Matrix.translateM(matrix.model, 0, antLocalX, antLocalY, antLocalZ)
+        Matrix.rotateM(matrix.model, 0, flexDeg, 0f, 0f, 1f)
+        uploadAndDraw(shader, matrix, antennaMesh)
 
         // 2. Animated Nitro Jet Flame
         if (isNitroActive) {
@@ -536,6 +575,24 @@ class Vehicle3DModel(val build: CustomBuild) {
             drawStrutBetween(shader, matrix, rearWheelX, rearWheelY, zSide, rearAX, rearAY)
             drawStrutBetween(shader, matrix, frontWheelX, frontWheelY, zSide, frontAX, frontAY)
         }
+
+        // 5. Volumetric 3D Headlight Beams
+        if (headlightAlpha > 0.01f) {
+            shader.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(shader.uAlpha, headlightAlpha)
+            Matrix.setIdentityM(matrix.model, 0)
+            Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+            Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+            uploadAndDraw(shader, matrix, headlightBeamMesh)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(shader.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        shader.setMaterialMode(ShaderProgram.MAT_TERRAIN)
     }
 
     private fun drawWheelAt(

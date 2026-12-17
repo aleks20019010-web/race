@@ -3,8 +3,61 @@ package com.example.game
 import com.example.data.TrackType
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+enum class SurfaceZoneType(
+    val label: String,
+    val gripMultiplier: Float,
+    val dragMultiplier: Float
+) {
+    NORMAL("", 1.0f, 1.0f),
+    ICE("ICE", 0.42f, 0.72f),
+    MUD("MUD", 0.60f, 2.65f),
+    BOOST_PAD("BOOST PAD", 1.15f, 0.85f)
+}
+
+data class SurfaceZone(
+    val xStart: Float,
+    val xEnd: Float,
+    val type: SurfaceZoneType
+)
+
+data class BridgeSpan(
+    val id: Int,
+    val xStart: Float,
+    val xEnd: Float,
+    val deckStartY: Float,
+    val deckEndY: Float
+) {
+    fun deckYAt(x: Float): Float {
+        val t = ((x - xStart) / (xEnd - xStart).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val arch = sin(t * PI.toFloat()) * 0.28f
+        return deckStartY + (deckEndY - deckStartY) * t + arch
+    }
+}
+
+data class StuntRamp(
+    val xStart: Float,
+    val xEnd: Float,
+    val liftHeight: Float
+) {
+    fun liftAt(x: Float): Float {
+        if (x < xStart || x > xEnd) return 0f
+        val t = ((x - xStart) / (xEnd - xStart).coerceAtLeast(0.5f)).coerceIn(0f, 1f)
+        return (t * t * 0.35f + t * 0.65f) * liftHeight
+    }
+}
+
+data class CrateSpawn(
+    val id: Int,
+    val x: Float,
+    val y: Float,
+    val isNitroBarrel: Boolean,
+    var smashed: Boolean = false
+)
 
 data class TerrainSample(
     val height: Float,
@@ -32,18 +85,29 @@ data class FuelSpawn(
 
 class TerrainEngine(private val track: TrackType) {
 
+    companion object {
+        const val BRIDGE_PERIOD = 310f
+        const val BRIDGE_OFFSET = 145f
+        const val BRIDGE_LENGTH = 15f
+
+        const val RAMP_PERIOD = 185f
+        const val RAMP_OFFSET = 72f
+        const val RAMP_LENGTH = 6.0f
+
+        const val ZONE_PERIOD = 115f
+        const val ZONE_OFFSET = 46f
+        const val ZONE_LENGTH = 18f
+    }
+
     /**
-     * Generates ultra-long (10km-20km+ endless) multi-stage procedural terrain per track.
-     * Difficulty and hill amplitude escalate progressively across thousands of meters.
+     * Base continuous procedural hill curve before bridges/ramps.
      */
-    fun heightAt(x: Float): Float {
+    fun baseHillHeightAt(x: Float): Float {
         if (x <= 0f) {
             return if (x < -4f) (-4f - x) * 1.4f else 0f
         }
         val introBlend = (x / 18f).coerceIn(0f, 1f)
-        // Smooth multi-kilometer difficulty curve up to 15,000m+
         val difficulty = 1f + (x / 1400f).coerceAtMost(1.85f)
-        // Long-range macro mountain elevation wave (gives real multi-km climbs & descents)
         val macroMountain = sin(x * 0.0085f) * 14f + sin(x * 0.0031f) * 22f
 
         val raw = when (track) {
@@ -93,12 +157,148 @@ class TerrainEngine(private val track: TrackType) {
         return raw * introBlend
     }
 
+    fun bridgeAt(x: Float): BridgeSpan? {
+        if (x < BRIDGE_OFFSET) return null
+        val idx = ((x - BRIDGE_OFFSET) / BRIDGE_PERIOD).toInt()
+        val bx0 = BRIDGE_OFFSET + idx * BRIDGE_PERIOD
+        val bx1 = bx0 + BRIDGE_LENGTH
+        if (x in bx0..bx1) {
+            return BridgeSpan(
+                id = idx,
+                xStart = bx0,
+                xEnd = bx1,
+                deckStartY = baseHillHeightAt(bx0),
+                deckEndY = baseHillHeightAt(bx1)
+            )
+        }
+        return null
+    }
+
+    fun bridgesInRange(fromX: Float, toX: Float): List<BridgeSpan> {
+        val result = mutableListOf<BridgeSpan>()
+        val firstIdx = (((fromX - BRIDGE_OFFSET) / BRIDGE_PERIOD).toInt() - 1).coerceAtLeast(0)
+        val lastIdx = ((toX - BRIDGE_OFFSET) / BRIDGE_PERIOD).toInt() + 1
+        for (idx in firstIdx..lastIdx) {
+            val bx0 = BRIDGE_OFFSET + idx * BRIDGE_PERIOD
+            val bx1 = bx0 + BRIDGE_LENGTH
+            if (bx1 >= fromX && bx0 <= toX) {
+                result.add(
+                    BridgeSpan(
+                        id = idx,
+                        xStart = bx0,
+                        xEnd = bx1,
+                        deckStartY = baseHillHeightAt(bx0),
+                        deckEndY = baseHillHeightAt(bx1)
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun rampAt(x: Float): StuntRamp? {
+        if (x < RAMP_OFFSET) return null
+        val idx = ((x - RAMP_OFFSET) / RAMP_PERIOD).toInt()
+        val rx0 = RAMP_OFFSET + idx * RAMP_PERIOD
+        val rx1 = rx0 + RAMP_LENGTH
+        if (x in rx0..rx1 && bridgeAt(rx0) == null && bridgeAt(rx1) == null) {
+            val lift = if (track == TrackType.MOON) 1.95f else 1.55f
+            return StuntRamp(rx0, rx1, lift)
+        }
+        return null
+    }
+
+    fun rampsInRange(fromX: Float, toX: Float): List<StuntRamp> {
+        val result = mutableListOf<StuntRamp>()
+        val firstIdx = (((fromX - RAMP_OFFSET) / RAMP_PERIOD).toInt() - 1).coerceAtLeast(0)
+        val lastIdx = ((toX - RAMP_OFFSET) / RAMP_PERIOD).toInt() + 1
+        for (idx in firstIdx..lastIdx) {
+            val rx0 = RAMP_OFFSET + idx * RAMP_PERIOD
+            val rx1 = rx0 + RAMP_LENGTH
+            if (rx1 >= fromX && rx0 <= toX && bridgeAt(rx0) == null && bridgeAt(rx1) == null) {
+                val lift = if (track == TrackType.MOON) 1.95f else 1.55f
+                result.add(StuntRamp(rx0, rx1, lift))
+            }
+        }
+        return result
+    }
+
+    fun surfaceZoneAt(x: Float): SurfaceZone? {
+        if (x < ZONE_OFFSET) return null
+        val idx = ((x - ZONE_OFFSET) / ZONE_PERIOD).toInt()
+        val zx0 = ZONE_OFFSET + idx * ZONE_PERIOD
+        val len = if (idx % 3 == 2) 6.5f else ZONE_LENGTH
+        val zx1 = zx0 + len
+        if (x in zx0..zx1 && bridgeAt(x) == null) {
+            val type = when {
+                idx % 3 == 2 -> SurfaceZoneType.BOOST_PAD
+                track == TrackType.ARCTIC -> SurfaceZoneType.ICE
+                track == TrackType.FOREST || track == TrackType.COUNTRYSIDE -> SurfaceZoneType.MUD
+                track == TrackType.MOON -> SurfaceZoneType.BOOST_PAD
+                track == TrackType.VOLCANO -> if (idx % 2 == 0) SurfaceZoneType.BOOST_PAD else SurfaceZoneType.NORMAL
+                else -> SurfaceZoneType.NORMAL
+            }
+            if (type != SurfaceZoneType.NORMAL) {
+                return SurfaceZone(zx0, zx1, type)
+            }
+        }
+        return null
+    }
+
+    fun surfaceZonesInRange(fromX: Float, toX: Float): List<SurfaceZone> {
+        val result = mutableListOf<SurfaceZone>()
+        val firstIdx = (((fromX - ZONE_OFFSET) / ZONE_PERIOD).toInt() - 1).coerceAtLeast(0)
+        val lastIdx = ((toX - ZONE_OFFSET) / ZONE_PERIOD).toInt() + 1
+        for (idx in firstIdx..lastIdx) {
+            val zx0 = ZONE_OFFSET + idx * ZONE_PERIOD
+            val len = if (idx % 3 == 2) 6.5f else ZONE_LENGTH
+            val zx1 = zx0 + len
+            if (zx1 >= fromX && zx0 <= toX) {
+                val zone = surfaceZoneAt(zx0 + 0.5f)
+                if (zone != null) result.add(zone)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Effective driving surface altitude (integrates bridges & stunt ramps).
+     */
+    fun heightAt(x: Float): Float {
+        val bridge = bridgeAt(x)
+        if (bridge != null) {
+            return bridge.deckYAt(x)
+        }
+        val base = baseHillHeightAt(x)
+        val ramp = rampAt(x)
+        return if (ramp != null) base + ramp.liftAt(x) else base
+    }
+
+    /**
+     * Solid ground terrain altitude underneath bridges (carves a chasm/ravine beneath bridge spans).
+     */
+    fun solidTerrainHeightAt(x: Float): Float {
+        val bridge = bridgeAt(x)
+        if (bridge != null) {
+            val t = ((x - bridge.xStart) / (bridge.xEnd - bridge.xStart).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            val chasmDip = sin(t * PI.toFloat()) * 4.2f
+            return bridge.deckYAt(x) - chasmDip
+        }
+        return baseHillHeightAt(x)
+    }
+
     fun sampleAt(x: Float): TerrainSample {
         val h = heightAt(x)
-        val eps = 0.08f
-        val hPrev = heightAt(x - eps)
-        val hNext = heightAt(x + eps)
-        val slope = (hNext - hPrev) / (2f * eps)
+        val onRamp = rampAt(x) != null
+        val slope = if (onRamp) {
+            val hPrev = heightAt(x - 0.16f)
+            (h - hPrev) / 0.16f
+        } else {
+            val eps = 0.08f
+            val hPrev = heightAt(x - eps)
+            val hNext = heightAt(x + eps)
+            (hNext - hPrev) / (2f * eps)
+        }
         val len = sqrt(1f + slope * slope).coerceAtLeast(0.0001f)
         val tx = 1f / len
         val ty = slope / len
@@ -107,9 +307,6 @@ class TerrainEngine(private val track: TrackType) {
         return TerrainSample(h, slope, tx, ty, nx, ny)
     }
 
-    /**
-     * Generates collectible coin arcs and fuel cans up to [toX] across ultra-long runs.
-     */
     fun generateCollectiblesChunk(
         fromX: Float,
         toX: Float,
@@ -145,7 +342,7 @@ class TerrainEngine(private val track: TrackType) {
             cx += 24f
         }
 
-        // Fuel cans scale smoothly across 10km-20km marathons (max spacing 130m so runs stay exciting!)
+        // Fuel cans scale smoothly across 10km-20km marathons
         while (fuelTarget < toX) {
             val fy = heightAt(fuelTarget) + 0.75f
             fuels.add(FuelSpawn(id = fuelId++, x = fuelTarget, y = fy))
@@ -154,5 +351,32 @@ class TerrainEngine(private val track: TrackType) {
         }
 
         return Triple(coins, fuels, fuelTarget)
+    }
+
+    fun generateCratesChunk(
+        fromX: Float,
+        toX: Float,
+        nextCrateIdStart: Int
+    ): List<CrateSpawn> {
+        val crates = mutableListOf<CrateSpawn>()
+        var id = nextCrateIdStart
+        val period = 68f
+        val firstX = (((fromX / period).toInt() + 1) * period).coerceAtLeast(36f)
+        var x = firstX
+        while (x < toX) {
+            if (bridgeAt(x) == null && rampAt(x) == null) {
+                val isNitroBarrel = (id % 3 == 0)
+                crates.add(
+                    CrateSpawn(
+                        id = id++,
+                        x = x,
+                        y = heightAt(x) + 0.42f,
+                        isNitroBarrel = isNitroBarrel
+                    )
+                )
+            }
+            x += period
+        }
+        return crates
     }
 }
