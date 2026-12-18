@@ -7,8 +7,10 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.MissionType
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
+import com.example.data.RunSummaryStats
 import com.example.data.SuspensionKit
 import com.example.data.TrackType
 import com.example.data.UiState
@@ -245,24 +247,25 @@ class GarageViewModel(
         }
     }
 
+    fun claimMission(mission: MissionType) {
+        viewModelScope.launch {
+            val reward = repository.claimMissionReward(mission)
+            if (reward != null) {
+                _actionMessage.value = "Mission Complete! +$reward coins"
+            }
+        }
+    }
+
     fun saveRaceRun(
         build: CustomBuild,
         track: TrackType,
-        distanceMeters: Long,
-        coinsEarned: Long,
-        airTimeBonus: Long,
-        flipsCount: Int,
-        endReason: String
+        summary: RunSummaryStats
     ) {
         viewModelScope.launch {
             repository.recordRaceResult(
                 build = build,
                 track = track,
-                distanceMeters = distanceMeters,
-                coinsEarned = coinsEarned,
-                airTimeBonus = airTimeBonus,
-                flipsCount = flipsCount,
-                endReason = endReason
+                summary = summary
             )
         }
     }

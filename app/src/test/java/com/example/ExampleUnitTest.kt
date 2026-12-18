@@ -5,11 +5,16 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.MissionType
 import com.example.data.SuspensionKit
 import com.example.data.TrackType
 import com.example.data.WheelType
 import com.example.data.computeVehicleStats
+import com.example.game.CoinSpawn
+import com.example.game.CrateSpawn
 import com.example.game.PhysicsEngine
+import com.example.game.PowerUpSpawn
+import com.example.game.PowerUpType
 import com.example.game.TerrainEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -112,5 +117,105 @@ class PhysicsAndTerrainTest {
         assertTrue("Expected >= 500m reached, got ${hud.distanceMeters}m", hud.distanceMeters >= 500L)
         assertTrue("Expected >= 300 checkpoint coins, got ${hud.coinsEarned}", hud.coinsEarned >= 300L)
         assertTrue("Expected checkpoint banner", hud.checkpointBanner?.contains("500M CHECKPOINT") == true)
+    }
+
+    @Test
+    fun allVehicleClassesDriveAndAircraftStayGroundTethered() {
+        assertEquals(11, ChassisType.entries.size)
+        for (chassis in ChassisType.entries) {
+            val build = CustomBuild(
+                name = chassis.displayName,
+                chassisId = chassis.id,
+                wheelId = WheelType.ALL_TERRAIN.id
+            )
+            val engine = PhysicsEngine(build, TrackType.COUNTRYSIDE)
+            engine.gasPressed = true
+            repeat(180) { engine.stepFrame(1f / 60f) }
+            assertFalse("NaN x on ${chassis.id}", engine.x.isNaN())
+            assertFalse("NaN y on ${chassis.id}", engine.y.isNaN())
+            assertTrue("Expected forward movement on ${chassis.id}", engine.x > 6f)
+        }
+
+        // Verify PLANE & HELI remain ground-tethered even if launched high with full gas + nitro
+        for (aircraft in listOf(ChassisType.PLANE, ChassisType.HELI)) {
+            val build = CustomBuild(name = aircraft.displayName, chassisId = aircraft.id)
+            val engine = PhysicsEngine(build, TrackType.COUNTRYSIDE)
+            engine.x = 50f
+            engine.y = engine.terrain.heightAt(50f) + 6.0f
+            engine.vx = 20f
+            engine.vy = 2f
+            engine.gasPressed = true
+            engine.nitroPressed = true
+
+            var maxAlt = 0f
+            repeat(240) {
+                engine.stepFrame(1f / 60f)
+                val alt = engine.y - engine.terrain.heightAt(engine.x)
+                if (alt > maxAlt) maxAlt = alt
+            }
+            val finalAlt = engine.y - engine.terrain.heightAt(engine.x)
+            assertTrue("Expected ${aircraft.id} to descend toward ground, finalAlt=$finalAlt", finalAlt < 3.2f)
+            assertTrue("Expected ${aircraft.id} not to climb into sky, maxAlt=$maxAlt", maxAlt < 8.5f)
+        }
+    }
+
+    @Test
+    fun powerUpsMagnetShieldDoubleCoinsAnd3DDebrisWork() {
+        val build = CustomBuild(
+            name = "Stunt Rig",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.ALL_TERRAIN.id
+        )
+        val engine = PhysicsEngine(build, TrackType.COUNTRYSIDE)
+
+        // 1. Power-up terrain chunk generation
+        val spawnedPowerUps = engine.terrain.generatePowerUpsChunk(0f, 600f, 1)
+        assertTrue("Expected power-ups generated across 600m", spawnedPowerUps.size >= 3)
+
+        // 2. Magnet pulls a coin up to 9m away and Double Coins multiplies value
+        val baseY = engine.terrain.heightAt(engine.x) + 1.0f
+        engine.y = baseY
+        engine.powerUps.clear()
+        engine.coins.clear()
+        engine.powerUps.add(PowerUpSpawn(id = 901, x = engine.x, y = engine.y, type = PowerUpType.MAGNET))
+        engine.powerUps.add(PowerUpSpawn(id = 902, x = engine.x, y = engine.y, type = PowerUpType.DOUBLE_COINS))
+        val pulledCoin = CoinSpawn(id = 999, x = engine.x + 5.5f, y = engine.y, value = 25L)
+        engine.coins.add(pulledCoin)
+
+        repeat(45) { engine.stepFrame(1f / 60f) }
+        assertTrue("Magnet and 2X should be active", engine.magnetTimer > 0f && engine.doubleCoinsTimer > 0f)
+        assertTrue("Magnet should pull and collect nearby coin", pulledCoin.collected)
+        assertEquals("Double coins should award 50", 50L, engine.coinsCollected)
+
+        // 3. Crate smash spawns tumbling 3D debris and starts/builds stunt combo
+        engine.crates.clear()
+        engine.crates.add(CrateSpawn(id = 701, x = engine.x + 0.3f, y = engine.y, isNitroBarrel = false))
+        engine.crates.add(CrateSpawn(id = 702, x = engine.x + 0.6f, y = engine.y, isNitroBarrel = true))
+        engine.stepFrame(1f / 60f)
+        val hudAfterCrates = engine.snapshotHud()
+        assertEquals(2, hudAfterCrates.cratesSmashed)
+        assertTrue("Expected tumbling 3D debris", engine.debris.isNotEmpty())
+        assertTrue("Expected combo multiplier >= 2", hudAfterCrates.comboMultiplier >= 2)
+
+        // 4. Flip Shield saves the driver from an upside-down crash
+        engine.shieldTimer = 10f
+        engine.angle = Math.PI.toFloat()
+        engine.y = engine.terrain.heightAt(engine.x) - 0.1f
+        engine.stepFrame(1f / 60f)
+        assertFalse("Shield should prevent crash", engine.crashed)
+        assertEquals("Shield should be consumed on save", 0f, engine.shieldTimer, 0.001f)
+    }
+
+    @Test
+    fun missionTiersScaleTargetsAndRewards() {
+        for (mission in MissionType.entries) {
+            val t1Target = mission.targetForTier(1)
+            val t2Target = mission.targetForTier(2)
+            val t1Reward = mission.rewardForTier(1)
+            val t2Reward = mission.rewardForTier(2)
+            assertTrue(t2Target > t1Target)
+            assertTrue(t2Reward > t1Reward)
+            assertTrue(mission.descriptionForTier(1).contains(t1Target.toString()))
+        }
     }
 }

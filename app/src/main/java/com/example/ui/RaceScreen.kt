@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Flag
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material3.Button
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CustomBuild
+import com.example.data.RunSummaryStats
 import com.example.data.TrackType
 import com.example.engine3d.CameraMode
 import com.example.engine3d.RaceEngineController
@@ -86,7 +89,7 @@ fun RaceScreen(
     build: CustomBuild,
     trackType: TrackType,
     bestDistance: Long,
-    onRaceFinished: (distanceMeters: Long, coinsEarned: Long, airTimeBonus: Long, flipsCount: Int, endReason: String) -> Unit,
+    onRaceFinished: (RunSummaryStats) -> Unit,
     onExitToGarage: () -> Unit
 ) {
     var runSeed by remember { mutableIntStateOf(0) }
@@ -111,11 +114,17 @@ fun RaceScreen(
                 if (snapshot.endReason != null && !resultReported) {
                     resultReported = true
                     onRaceFinished(
-                        snapshot.distanceMeters,
-                        snapshot.coinsEarned,
-                        snapshot.airTimeBonus,
-                        snapshot.flipsCount,
-                        snapshot.endReason
+                        RunSummaryStats(
+                            distanceMeters = snapshot.distanceMeters,
+                            coinsEarned = snapshot.coinsEarned,
+                            airTimeBonus = snapshot.airTimeBonus,
+                            flipsCount = snapshot.flipsCount,
+                            cratesSmashed = snapshot.cratesSmashed,
+                            wheelieSeconds = snapshot.wheelieSeconds,
+                            boostsHit = snapshot.boostsHit,
+                            maxCombo = snapshot.maxCombo,
+                            endReason = snapshot.endReason
+                        )
                     )
                 }
             }
@@ -179,6 +188,76 @@ fun RaceScreen(
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
+
+                // Active Power-Up Timers & Live Stunt Combo Strip
+                val hasActivePowerUps = hud.magnetSeconds > 0 || hud.shieldSeconds > 0 || hud.doubleCoinsSeconds > 0
+                val showCombo = hud.comboMultiplier > 1 || hud.comboFraction > 0.02f
+                if (hasActivePowerUps || showCombo) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showCombo) {
+                            Surface(
+                                color = AsphaltDeep.copy(alpha = 0.84f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .border(1.5.dp, SunsetOrange, RoundedCornerShape(12.dp))
+                                    .testTag("combo_hud_pill")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "COMBO x${hud.comboMultiplier}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TrophyGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LinearProgressIndicator(
+                                        progress = { hud.comboFraction },
+                                        color = SunsetOrange,
+                                        trackColor = AsphaltCard,
+                                        modifier = Modifier
+                                            .width(74.dp)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                    )
+                                }
+                            }
+                            if (hasActivePowerUps) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                        }
+                        if (hud.magnetSeconds > 0) {
+                            PowerUpHudPill(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "MAGNET ${hud.magnetSeconds}s",
+                                accent = TrophyGold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        if (hud.shieldSeconds > 0) {
+                            PowerUpHudPill(
+                                icon = Icons.Rounded.Shield,
+                                label = "SHIELD ${hud.shieldSeconds}s",
+                                accent = TurboCyan
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        if (hud.doubleCoinsSeconds > 0) {
+                            PowerUpHudPill(
+                                icon = Icons.Rounded.MonetizationOn,
+                                label = "2X COINS ${hud.doubleCoinsSeconds}s",
+                                accent = FuelEmerald
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
 
                 AnimatedVisibility(
                     visible = hud.checkpointBanner != null,
@@ -297,13 +376,13 @@ fun RaceScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "RACE PAUSED",
+                            text = "ПАУЗА",
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${trackType.displayName} • ${formatNumber(hud.distanceMeters)}m / ${formatNumber(hud.summitTargetMeters)}m",
+                            text = "${trackType.displayName} • ${formatNumber(hud.distanceMeters)}м / ${formatNumber(hud.summitTargetMeters)}м",
                             style = MaterialTheme.typography.titleMedium,
                             color = TurboCyan
                         )
@@ -326,7 +405,7 @@ fun RaceScreen(
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("RESUME", style = MaterialTheme.typography.titleMedium)
+                            Text("ПРОДОЛЖИТЬ", style = MaterialTheme.typography.titleMedium)
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
@@ -351,7 +430,7 @@ fun RaceScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TrophyGold)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("RESTART", color = TrophyGold, style = MaterialTheme.typography.labelLarge)
+                                Text("ЗАНОВО", color = TrophyGold, style = MaterialTheme.typography.labelLarge)
                             }
 
                             OutlinedButton(
@@ -359,11 +438,17 @@ fun RaceScreen(
                                     if (!resultReported && hud.distanceMeters > 0L) {
                                         resultReported = true
                                         onRaceFinished(
-                                            hud.distanceMeters,
-                                            hud.coinsEarned,
-                                            hud.airTimeBonus,
-                                            hud.flipsCount,
-                                            "retired"
+                                            RunSummaryStats(
+                                                distanceMeters = hud.distanceMeters,
+                                                coinsEarned = hud.coinsEarned,
+                                                airTimeBonus = hud.airTimeBonus,
+                                                flipsCount = hud.flipsCount,
+                                                cratesSmashed = hud.cratesSmashed,
+                                                wheelieSeconds = hud.wheelieSeconds,
+                                                boostsHit = hud.boostsHit,
+                                                maxCombo = hud.maxCombo,
+                                                endReason = "retired"
+                                            )
                                         )
                                     }
                                     onExitToGarage()
@@ -376,7 +461,7 @@ fun RaceScreen(
                             ) {
                                 Icon(Icons.Rounded.Warehouse, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("GARAGE", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                Text("ГАРАЖ", color = Color.White, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -391,7 +476,7 @@ fun RaceScreen(
             exit = fadeOut()
         ) {
             val isNewRecord = hud.distanceMeters > bestDistance && hud.distanceMeters > 0L
-            val headline = if (hud.endReason == "flipped") "DRIVER DOWN!" else "OUT OF FUEL!"
+            val headline = if (hud.endReason == "flipped") "АВАРИЯ!" else "КОНЧИЛОСЬ ТОПЛИВО!"
             val accent = if (hud.endReason == "flipped") DangerCrimson else TrophyGold
 
             Box(
@@ -433,13 +518,13 @@ fun RaceScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.EmojiEvents,
-                                            contentDescription = "New Record",
+                                            contentDescription = "Новый рекорд",
                                             tint = TrophyGold,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "NEW RECORD!",
+                                            text = "НОВЫЙ РЕКОРД!",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = TrophyGold
                                         )
@@ -455,12 +540,14 @@ fun RaceScreen(
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                SummaryStatRow("Distance", "${formatNumber(hud.distanceMeters)} m", TurboCyan)
-                                SummaryStatRow("Coins Banked", "+${formatNumber(hud.coinsEarned)}", TrophyGold)
+                                SummaryStatRow("Дистанция", "${formatNumber(hud.distanceMeters)} м", TurboCyan)
+                                SummaryStatRow("Собрано монет", "+${formatNumber(hud.coinsEarned)}", TrophyGold)
+                                SummaryStatRow("Макс. комбо", "x${hud.maxCombo}", SunsetOrange)
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                SummaryStatRow("Flips Landed", "${hud.flipsCount}", SunsetOrange)
-                                SummaryStatRow("Air Bonus", "+${formatNumber(hud.airTimeBonus)}", FuelEmerald)
+                                SummaryStatRow("Сальто", "${hud.flipsCount}", SunsetOrange)
+                                SummaryStatRow("Бонус воздуха", "+${formatNumber(hud.airTimeBonus)}", FuelEmerald)
+                                SummaryStatRow("Разбито ящиков", "${hud.cratesSmashed}", TurboCyan)
                             }
                         }
 
@@ -480,7 +567,7 @@ fun RaceScreen(
                             ) {
                                 Icon(Icons.Rounded.Warehouse, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("GARAGE", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                Text("ГАРАЖ", color = Color.White, style = MaterialTheme.typography.labelLarge)
                             }
                             Button(
                                 onClick = {
@@ -502,12 +589,44 @@ fun RaceScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("RETRY", style = MaterialTheme.typography.labelLarge)
+                                Text("ЕЩЕ РАЗ", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PowerUpHudPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accent: Color
+) {
+    Surface(
+        color = AsphaltDeep.copy(alpha = 0.84f),
+        shape = RoundedCornerShape(50.dp),
+        modifier = Modifier.border(1.2.dp, accent, RoundedCornerShape(50.dp))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }

@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.CustomBuild
 import com.example.data.TrackType
 import com.example.game.PhysicsEngine
+import com.example.game.PowerUpType
 import com.example.game.RaceHudSnapshot
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -138,6 +139,15 @@ internal class RaceGLRenderer(
     private val goldCoinMesh = MeshBuffer()
     private val cyanCoinMesh = MeshBuffer()
     private val fuelMesh = MeshBuffer()
+    private val magnetPowerMesh = MeshBuffer()
+    private val shieldPowerMesh = MeshBuffer()
+    private val doublePowerMesh = MeshBuffer()
+    private val shieldAuraMesh = MeshBuffer()
+    private val magnetAuraMesh = MeshBuffer()
+    private val debrisWoodMesh = MeshBuffer()
+    private val debrisBarkMesh = MeshBuffer()
+    private val debrisDarkMesh = MeshBuffer()
+    private val debrisCyanMesh = MeshBuffer()
     private val particleMesh = MeshBuffer()
 
     private var currentAspect = 1.77f
@@ -168,6 +178,15 @@ internal class RaceGLRenderer(
         WorldMesh3D.buildCoinMesh(goldCoinMesh, Color(0xFFFFC82C))
         WorldMesh3D.buildCoinMesh(cyanCoinMesh, Color(0xFF00E5FF))
         WorldMesh3D.buildFuelCanMesh(fuelMesh)
+        WorldMesh3D.buildPowerUpMesh(magnetPowerMesh, Color(0xFFFFC82C))
+        WorldMesh3D.buildPowerUpMesh(shieldPowerMesh, Color(0xFF00E5FF))
+        WorldMesh3D.buildPowerUpMesh(doublePowerMesh, Color(0xFF1FE074))
+        WorldMesh3D.buildShieldHaloMesh(shieldAuraMesh, Color(0xFF00E5FF))
+        WorldMesh3D.buildShieldHaloMesh(magnetAuraMesh, Color(0xFFFFC82C))
+        debrisWoodMesh.clear(); debrisWoodMesh.addRoundedBox(0f, 0f, 0f, 1f, 1f, 1f, 0.22f, Color(0xFFB45309))
+        debrisBarkMesh.clear(); debrisBarkMesh.addRoundedBox(0f, 0f, 0f, 1f, 1f, 1f, 0.22f, Color(0xFF78350F))
+        debrisDarkMesh.clear(); debrisDarkMesh.addRoundedBox(0f, 0f, 0f, 1f, 1f, 1f, 0.22f, Color(0xFF0F172A))
+        debrisCyanMesh.clear(); debrisCyanMesh.addRoundedBox(0f, 0f, 0f, 1f, 1f, 1f, 0.22f, Color(0xFF00E5FF), emissive = 0.85f)
         WorldMesh3D.buildCrateMesh(crateMesh, isNitroBarrel = false)
         WorldMesh3D.buildCrateMesh(barrelMesh, isNitroBarrel = true)
         WorldMesh3D.buildWindmillBladesMesh(windmillBladesMesh)
@@ -251,7 +270,7 @@ internal class RaceGLRenderer(
 
         val prog = shader ?: return
         val vModel = vehicleModel ?: return
-        prog.use(elapsedSec, nightFactor)
+        prog.use(elapsedSec, nightFactor, abs(engine.vx))
 
         // Dynamic 3D chase camera with CameraMode, Nitro FOV kick, & hard-landing impact shake
         val camMode = controller.cameraMode
@@ -350,13 +369,13 @@ internal class RaceGLRenderer(
             }
         }
 
-        // 3c. Directional Ground Shadows under Trees, Houses & Checkpoints
+        // 3c. Soft Feathered Directional Ground Shadows under Trees, Houses & Checkpoints
         if (!worldShadowMesh.isEmpty()) {
-            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            prog.setMaterialMode(ShaderProgram.MAT_SHADOW)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glDepthMask(false)
-            GLES20.glUniform1f(prog.uAlpha, 0.34f)
+            GLES20.glUniform1f(prog.uAlpha, 0.44f)
             Matrix.setIdentityM(matrix.model, 0)
             uploadAndDraw(prog, worldShadowMesh)
             GLES20.glDepthMask(true)
@@ -387,12 +406,17 @@ internal class RaceGLRenderer(
             }
             val hl = 0.24f
             val hw = 0.14f
+            val trackZList = if (vModel.wheelTrackZ <= 0.01f) {
+                floatArrayOf(0f)
+            } else {
+                floatArrayOf(-vModel.wheelTrackZ, vModel.wheelTrackZ)
+            }
             for (mark in engine.tireTracks) {
                 if (mark.x in minVisX..maxVisX) {
                     val tx = mark.ny
                     val ty = -mark.nx
                     val yBase = mark.y + 0.03f
-                    for (zSide in floatArrayOf(-vModel.wheelTrackZ, vModel.wheelTrackZ)) {
+                    for (zSide in trackZList) {
                         tireTrackMesh.addQuad(
                             mark.x - tx * hl, yBase - ty * hl, zSide + hw,
                             mark.x + tx * hl, yBase + ty * hl, zSide + hw,
@@ -446,27 +470,56 @@ internal class RaceGLRenderer(
                 uploadAndDraw(prog, if (crate.isNitroBarrel) barrelMesh else crateMesh)
             }
         }
+        for (pu in engine.powerUps) {
+            if (!pu.collected && pu.x in minVisX..maxVisX) {
+                val bob = sin(elapsedSec * 4.2f + pu.id) * 0.22f
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, pu.x, pu.y + bob, 0f)
+                Matrix.rotateM(matrix.model, 0, elapsedSec * 120f, 0f, 1f, 0f)
+                val mesh = when (pu.type) {
+                    PowerUpType.MAGNET -> magnetPowerMesh
+                    PowerUpType.SHIELD -> shieldPowerMesh
+                    PowerUpType.DOUBLE_COINS -> doublePowerMesh
+                }
+                uploadAndDraw(prog, mesh)
+            }
+        }
 
-        // 5. Batched 3D Particles
+        // 5. Batched 3D Particles + Tumbling 3D Crate/Barrel Debris
         if (engine.particles.isNotEmpty()) {
             particleMesh.clear()
             for (p in engine.particles) {
                 val lifeFrac = (p.life / p.maxLife).coerceIn(0.15f, 1f)
-                val sz = p.radius * 1.6f * lifeFrac
-                particleMesh.addBox(p.x, p.y, 0f, sz, sz, sz, p.color, emissive = 0.65f)
+                val r = p.radius * 0.85f * lifeFrac
+                particleMesh.addSphere(p.x, p.y, 0f, r, r, r, 3, 5, p.color, emissive = 0.65f)
             }
             Matrix.setIdentityM(matrix.model, 0)
             uploadAndDraw(prog, particleMesh)
         }
+        for (d in engine.debris) {
+            val scaleFade = (d.life / d.maxLife).coerceIn(0.25f, 1f)
+            Matrix.setIdentityM(matrix.model, 0)
+            Matrix.translateM(matrix.model, 0, d.x, d.y, d.z)
+            Matrix.rotateM(matrix.model, 0, d.rotX, 1f, 0f, 0f)
+            Matrix.rotateM(matrix.model, 0, d.rotY, 0f, 1f, 0f)
+            Matrix.scaleM(matrix.model, 0, d.sx * scaleFade, d.sy * scaleFade, d.sz * scaleFade)
+            val dMesh = when (d.color) {
+                Color(0xFF00E5FF) -> debrisCyanMesh
+                Color(0xFF0F172A) -> debrisDarkMesh
+                Color(0xFF78350F) -> debrisBarkMesh
+                else -> debrisWoodMesh
+            }
+            uploadAndDraw(prog, dMesh)
+        }
 
-        // 5b. Ambient Biome Weather Particles (snow, embers, dust, fireflies, pollen)
-        buildWeatherParticles(elapsedSec)
+        // 5b. Dynamic Biome Weather Particles (snow, rain, embers, sandstorm, fireflies, stardust)
+        buildWeatherParticles(elapsedSec, nightFactor)
         if (!weatherMesh.isEmpty()) {
             prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glDepthMask(false)
-            GLES20.glUniform1f(prog.uAlpha, 0.68f)
+            GLES20.glUniform1f(prog.uAlpha, 0.72f)
             Matrix.setIdentityM(matrix.model, 0)
             uploadAndDraw(prog, weatherMesh)
             GLES20.glDepthMask(true)
@@ -482,7 +535,7 @@ internal class RaceGLRenderer(
                 val sx = engine.x + 12f - phase * 24f
                 val sy = engine.y + ((i % 3) - 1) * 1.4f + sin(i * 2.1f) * 0.6f
                 val sz = if (i % 2 == 0) 1.55f else -1.65f
-                nitroStreakMesh.addBox(sx, sy, sz, 2.2f, 0.05f, 0.05f, Color(0xFF00E5FF), emissive = 0.95f)
+                nitroStreakMesh.addSphere(sx, sy, sz, 1.15f, 0.032f, 0.032f, 3, 6, Color(0xFF00E5FF), emissive = 0.95f)
             }
             prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
             GLES20.glEnable(GLES20.GL_BLEND)
@@ -521,6 +574,30 @@ internal class RaceGLRenderer(
             speedMs = abs(engine.vx),
             headlightAlpha = headlightIntensity
         )
+
+        // 7. Active Flip Shield / Coin Magnet 3D Aura Halo around Vehicle
+        if (hudSnap.shieldSeconds > 0 || hudSnap.magnetSeconds > 0) {
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.55f + 0.20f * sin(elapsedSec * 7f))
+            if (hudSnap.shieldSeconds > 0) {
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, engine.x, engine.y, 0f)
+                Matrix.rotateM(matrix.model, 0, elapsedSec * 90f, 0f, 1f, 0f)
+                uploadAndDraw(prog, shieldAuraMesh)
+            }
+            if (hudSnap.magnetSeconds > 0) {
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, engine.x, engine.y + 0.12f, 0f)
+                Matrix.rotateM(matrix.model, 0, -elapsedSec * 120f, 0f, 1f, 0f)
+                uploadAndDraw(prog, magnetAuraMesh)
+            }
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
     }
 
     private fun buildActiveBridges(fromX: Float, toX: Float) {
@@ -540,7 +617,7 @@ internal class RaceGLRenderer(
                 val px = bridge.xStart + (i + 0.5f) * step
                 val sag = engine.bridgeSagAt(px, bridge)
                 val py = bridge.deckYAt(px) + sag - 0.08f
-                bridgeMesh.addBox(px, py, 0f, step * 0.86f, 0.16f, 2.75f, if (i % 2 == 0) plankColA else plankColB)
+                bridgeMesh.addRoundedBox(px, py, 0f, step * 0.86f, 0.16f, 2.75f, 0.04f, if (i % 2 == 0) plankColA else plankColB)
                 // Vertical hanger cables connecting plank edges to main suspension cable
                 if (i % 2 == 0) {
                     val cableY = if (px <= cableMidX) {
@@ -558,37 +635,97 @@ internal class RaceGLRenderer(
         }
     }
 
-    private fun buildWeatherParticles(elapsedSec: Float) {
+    private fun buildWeatherParticles(elapsedSec: Float, nightFactor: Float) {
         weatherMesh.clear()
-        val (pColor, emissive, size) = when (trackType) {
-            TrackType.ARCTIC -> Triple(Color(0xFFF8FAFC), 0.75f, 0.11f)
-            TrackType.VOLCANO -> Triple(Color(0xFFFF6D00), 0.95f, 0.10f)
-            TrackType.CANYON -> Triple(Color(0xFFFDE68A), 0.35f, 0.09f)
-            TrackType.FOREST -> Triple(Color(0xFFBEF264), 0.92f, 0.09f)
-            TrackType.COUNTRYSIDE -> Triple(Color(0xFFFEF08A), 0.60f, 0.07f)
-            TrackType.MOON -> Triple(Color(0xFF94A3B8), 0.55f, 0.07f)
-        }
-        val spanX = 44f
-        val spanY = 18f
-        val originX = engine.camX - 18f
-        val originY = engine.camY - 5f
+        val spanX = 48f
+        val spanY = 20f
+        val originX = engine.camX - 20f
+        val originY = engine.camY - 6f
 
-        for (i in 0 until 32) {
+        for (i in 0 until 64) {
             val seedX = (i * 13.7f) % spanX
             val seedY = (i * 7.3f) % spanY
-            val pz = -3.8f + (i % 7) * 1.15f
-            val (dx, dy) = when (trackType) {
-                TrackType.ARCTIC -> (-elapsedSec * (2.5f + (i % 3) * 0.7f)) to (-elapsedSec * (2.8f + (i % 4) * 0.6f))
-                TrackType.VOLCANO -> (sin(elapsedSec * 2f + i) * 0.8f) to (elapsedSec * (2.2f + (i % 3) * 0.6f))
-                TrackType.CANYON -> (-elapsedSec * (5.5f + (i % 3))) to (sin(elapsedSec * 1.5f + i) * 0.7f)
-                TrackType.FOREST -> (sin(elapsedSec * 1.2f + i * 0.9f) * 1.8f) to (cos(elapsedSec * 1.4f + i) * 1.2f)
-                else -> (-elapsedSec * 1.4f) to (-elapsedSec * 0.6f + sin(elapsedSec + i) * 0.6f)
+            val pz = -4.2f + (i % 9) * 1.05f
+
+            val (dx, dy, sx, sy, sz, pColor, emissive) = when (trackType) {
+                TrackType.ARCTIC -> {
+                    val ddx = -elapsedSec * (2.6f + (i % 3) * 0.8f) + sin(elapsedSec * 1.8f + i) * 0.9f
+                    val ddy = -elapsedSec * (3.2f + (i % 4) * 0.7f)
+                    val s = if (i % 3 == 0) 0.14f else 0.09f
+                    WeatherParticleSpec(ddx, ddy, s, s, s, Color(0xFFF8FAFC), 0.78f)
+                }
+                TrackType.FOREST -> {
+                    if (nightFactor > 0.45f || i % 4 == 0) {
+                        // Glowing forest fireflies at dusk/night + light mist
+                        val ddx = sin(elapsedSec * 1.3f + i * 0.9f) * 2.1f
+                        val ddy = cos(elapsedSec * 1.5f + i) * 1.4f
+                        WeatherParticleSpec(ddx, ddy, 0.09f, 0.09f, 0.09f, Color(0xFFBEF264), 0.95f)
+                    } else {
+                        // Brisk alpine rain streaks
+                        val ddx = -elapsedSec * 3.8f
+                        val ddy = -elapsedSec * (11.5f + (i % 3) * 1.8f)
+                        WeatherParticleSpec(ddx, ddy, 0.045f, 0.48f, 0.045f, Color(0xFFBAE6FD), 0.65f)
+                    }
+                }
+                TrackType.VOLCANO -> {
+                    if (i % 3 == 0) {
+                        // Falling dark volcanic ash
+                        WeatherParticleSpec(-elapsedSec * 1.8f, -elapsedSec * 2.4f, 0.11f, 0.06f, 0.11f, Color(0xFF57534E), 0.15f)
+                    } else {
+                        // Rising glowing magma embers
+                        val ddx = sin(elapsedSec * 2.4f + i) * 1.2f
+                        val ddy = elapsedSec * (2.6f + (i % 4) * 0.7f)
+                        val emberCol = if (i % 2 == 0) Color(0xFFFF6D00) else Color(0xFFFFD166)
+                        WeatherParticleSpec(ddx, ddy, 0.10f, 0.10f, 0.10f, emberCol, 0.98f)
+                    }
+                }
+                TrackType.CANYON -> {
+                    // Swirling desert sandstorm streaks
+                    val ddx = -elapsedSec * (7.2f + (i % 4) * 1.5f)
+                    val ddy = sin(elapsedSec * 1.7f + i) * 0.8f
+                    WeatherParticleSpec(ddx, ddy, 0.56f, 0.055f, 0.055f, Color(0xFFFDE68A), 0.35f)
+                }
+                TrackType.COUNTRYSIDE -> {
+                    if (nightFactor > 0.38f) {
+                        // Golden fireflies at dusk & night
+                        val ddx = sin(elapsedSec * 1.2f + i) * 2.0f
+                        val ddy = cos(elapsedSec * 1.6f + i * 0.7f) * 1.2f
+                        WeatherParticleSpec(ddx, ddy, 0.10f, 0.10f, 0.10f, Color(0xFFFEF08A), 0.95f)
+                    } else {
+                        val ddx = -elapsedSec * 1.6f
+                        val ddy = -elapsedSec * 0.7f + sin(elapsedSec + i) * 0.7f
+                        WeatherParticleSpec(ddx, ddy, 0.07f, 0.07f, 0.07f, Color(0xFFFEF9C3), 0.55f)
+                    }
+                }
+                TrackType.MOON -> {
+                    if (i % 9 == 0) {
+                        // Fast micrometeor streaks
+                        val ddx = -elapsedSec * 14f
+                        val ddy = -elapsedSec * 5.5f
+                        WeatherParticleSpec(ddx, ddy, 0.78f, 0.05f, 0.05f, Color(0xFF38BDF8), 0.95f)
+                    } else {
+                        val ddx = -elapsedSec * 1.1f
+                        val ddy = sin(elapsedSec * 0.8f + i) * 0.5f
+                        WeatherParticleSpec(ddx, ddy, 0.07f, 0.07f, 0.07f, Color(0xFFCBD5E1), 0.65f)
+                    }
+                }
             }
+
             val wx = originX + (((seedX + dx - originX) % spanX) + spanX) % spanX
             val wy = originY + (((seedY + dy - originY) % spanY) + spanY) % spanY
-            weatherMesh.addBox(wx, wy, pz, size, size, size, pColor, emissive = emissive)
+            weatherMesh.addSphere(wx, wy, pz, sx * 0.55f, sy * 0.55f, sz * 0.55f, 3, 5, pColor, emissive = emissive)
         }
     }
+
+    private data class WeatherParticleSpec(
+        val dx: Float,
+        val dy: Float,
+        val sx: Float,
+        val sy: Float,
+        val sz: Float,
+        val color: Color,
+        val emissive: Float
+    )
 
     private fun uploadAndDraw(prog: ShaderProgram, mesh: MeshBuffer) {
         if (mesh.isEmpty()) return

@@ -31,14 +31,17 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Construction
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,6 +84,7 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.MissionType
 import com.example.data.PaintPalette
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
@@ -102,11 +106,12 @@ import com.example.ui.theme.TrophyGold
 import com.example.ui.theme.TurboCyan
 
 private enum class GarageTab(val label: String, val icon: ImageVector) {
-    UPGRADES("Upgrade Shop", Icons.Rounded.Build),
-    BUILDER("Vehicle Builder", Icons.Rounded.Construction),
-    GARAGE("My Rigs", Icons.Rounded.DirectionsCar),
-    TRACKS("Tracks", Icons.Rounded.Landscape),
-    HISTORY("Run Log", Icons.Rounded.History)
+    UPGRADES("Улучшения", Icons.Rounded.Build),
+    BUILDER("Конструктор", Icons.Rounded.Construction),
+    GARAGE("Мой гараж", Icons.Rounded.DirectionsCar),
+    TRACKS("Трассы", Icons.Rounded.Landscape),
+    MISSIONS("Задания", Icons.Rounded.EmojiEvents),
+    HISTORY("Журнал", Icons.Rounded.History)
 }
 
 @Composable
@@ -222,13 +227,21 @@ private fun GarageContent(
                     )
                 }
 
-                // Right Pane: Tabs + Shop / Builder / Tracks / History
+                val claimableMissions = MissionType.entries.count { mission ->
+                    val tier = data.profile.missionTier(mission)
+                    data.profile.missionValue(mission) >= mission.targetForTier(tier)
+                }
+                // Right Pane: Tabs + Shop / Builder / Tracks / Missions / History
                 Column(
                     modifier = Modifier
                         .weight(1.18f)
                         .fillMaxHeight()
                 ) {
-                    GarageTabBar(selectedTab = selectedTab, onSelectTab = onSelectTab)
+                    GarageTabBar(
+                        selectedTab = selectedTab,
+                        claimableMissions = claimableMissions,
+                        onSelectTab = onSelectTab
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     GarageTabBody(
                         data = data,
@@ -239,6 +252,10 @@ private fun GarageContent(
                 }
             }
         } else {
+            val claimableMissions = MissionType.entries.count { mission ->
+                val tier = data.profile.missionTier(mission)
+                data.profile.missionValue(mission) >= mission.targetForTier(tier)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -252,7 +269,11 @@ private fun GarageContent(
                         .fillMaxWidth()
                         .height(210.dp)
                 )
-                GarageTabBar(selectedTab = selectedTab, onSelectTab = onSelectTab)
+                GarageTabBar(
+                    selectedTab = selectedTab,
+                    claimableMissions = claimableMissions,
+                    onSelectTab = onSelectTab
+                )
                 GarageTabBody(
                     data = data,
                     selectedTab = selectedTab,
@@ -462,7 +483,7 @@ private fun QuickTrackBar(
                         maxLines = 1
                     )
                     Text(
-                        text = "Best ${formatNumber(bestDistance)}m",
+                        text = "Рекорд ${formatNumber(bestDistance)}м",
                         style = MaterialTheme.typography.labelSmall,
                         color = TrophyGold
                     )
@@ -481,7 +502,7 @@ private fun QuickTrackBar(
             Spacer(modifier = Modifier.width(8.dp))
             Icon(
                 imageVector = Icons.Rounded.SwapHoriz,
-                contentDescription = "Change track",
+                contentDescription = "Сменить трассу",
                 tint = TurboCyan,
                 modifier = Modifier.size(20.dp)
             )
@@ -517,6 +538,7 @@ private fun MiniStatBar(label: String, fraction: Float, color: Color, modifier: 
 @Composable
 private fun GarageTabBar(
     selectedTab: GarageTab,
+    claimableMissions: Int,
     onSelectTab: (GarageTab) -> Unit
 ) {
     LazyRow(
@@ -525,6 +547,7 @@ private fun GarageTabBar(
     ) {
         items(GarageTab.entries) { tab ->
             val selected = tab == selectedTab
+            val showBadge = tab == GarageTab.MISSIONS && claimableMissions > 0
             Surface(
                 color = if (selected) SunsetOrange else AsphaltCard,
                 shape = RoundedCornerShape(14.dp),
@@ -533,7 +556,11 @@ private fun GarageTabBar(
                     .clip(RoundedCornerShape(14.dp))
                     .border(
                         1.dp,
-                        if (selected) SunsetOrange else AsphaltBorder,
+                        when {
+                            selected -> SunsetOrange
+                            showBadge -> TrophyGold
+                            else -> AsphaltBorder
+                        },
                         RoundedCornerShape(14.dp)
                     )
                     .clickable { onSelectTab(tab) }
@@ -546,7 +573,11 @@ private fun GarageTabBar(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
-                        tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = when {
+                            selected -> Color.White
+                            showBadge -> TrophyGold
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -555,6 +586,21 @@ private fun GarageTabBar(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
                     )
+                    if (showBadge) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = TrophyGold,
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = claimableMissions.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AsphaltDeep,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -592,6 +638,11 @@ private fun GarageTabBody(
         GarageTab.TRACKS -> TracksList(
             profile = data.profile,
             onSelectOrUnlock = { track -> viewModel.selectOrUnlockTrack(data.profile, track) },
+            modifier = modifier
+        )
+        GarageTab.MISSIONS -> MissionsList(
+            profile = data.profile,
+            onClaim = { mission -> viewModel.claimMission(mission) },
             modifier = modifier
         )
         GarageTab.HISTORY -> RunHistoryList(
@@ -689,7 +740,7 @@ private fun UpgradeShopList(
                             .testTag("upgrade_${part.name.lowercase()}")
                     ) {
                         Text(
-                            text = if (isMax) "MAX" else formatNumber(cost),
+                            text = if (isMax) "МАКС" else formatNumber(cost),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isMax) FuelEmerald else if (canAfford) Color.White else TrophyGold
                         )
@@ -713,7 +764,7 @@ private fun CustomVehicleBuilder(
         contentPadding = PaddingValues(bottom = 8.dp)
     ) {
         item {
-            BuilderSectionTitle("1. Chassis Frame")
+            BuilderSectionTitle("1. Класс шасси и транспорта")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(ChassisType.entries) { chassis ->
                     val unlocked = chassis.id in profile.unlockedChassis
@@ -726,14 +777,15 @@ private fun CustomVehicleBuilder(
                         cost = chassis.unlockCost,
                         canAfford = profile.coins >= chassis.unlockCost,
                         onClick = { viewModel.selectOrUnlockChassis(profile, build, chassis) },
-                        testTag = "builder_chassis_${chassis.id}"
+                        testTag = "builder_chassis_${chassis.id}",
+                        categoryBadge = chassis.categoryLabel
                     )
                 }
             }
         }
 
         item {
-            BuilderSectionTitle("2. Wheel Type (Size & Traction)")
+            BuilderSectionTitle("2. Тип колес (сцепление и размер)")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(WheelType.entries) { wheel ->
                     val unlocked = wheel.id in profile.unlockedWheels
@@ -753,7 +805,7 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("3. Drivetrain")
+            BuilderSectionTitle("3. Трансмиссия")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DriveMode.entries.forEach { mode ->
                     val unlocked = mode.unlockCost == 0L || "drive:${mode.id}" in profile.unlockedModules
@@ -774,7 +826,7 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("4. Suspension Kit")
+            BuilderSectionTitle("4. Комплект подвески")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(SuspensionKit.entries) { kit ->
                     val unlocked = kit.unlockCost == 0L || "susp:${kit.id}" in profile.unlockedModules
@@ -794,7 +846,7 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("5. Aero & Frame Shield")
+            BuilderSectionTitle("5. Аэродинамика и защита")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(AeroModule.entries) { aero ->
                     val unlocked = aero.unlockCost == 0L || "aero:${aero.id}" in profile.unlockedModules
@@ -814,7 +866,7 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("6. Exhaust & Boost Module")
+            BuilderSectionTitle("6. Выхлоп и турбонаддув")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(BoostModule.entries) { boost ->
                     val unlocked = boost.unlockCost == 0L || "boost:${boost.id}" in profile.unlockedModules
@@ -834,7 +886,7 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("7. Custom Paint Finish")
+            BuilderSectionTitle("7. Цвет кузова (краска)")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -890,7 +942,8 @@ private fun BuilderOptionCard(
     canAfford: Boolean,
     onClick: () -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    categoryBadge: String? = null
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -947,20 +1000,40 @@ private fun BuilderOptionCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = when {
-                    equipped -> "EQUIPPED"
-                    unlocked -> "TAP TO FIT"
-                    else -> "UNLOCK ${formatNumber(cost)}"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = when {
-                    equipped -> FuelEmerald
-                    unlocked -> TurboCyan
-                    canAfford -> TrophyGold
-                    else -> MaterialTheme.colorScheme.error
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        equipped -> "УСТАНОВЛЕНО"
+                        unlocked -> "ВЫБРАТЬ"
+                        else -> "КУПИТЬ ${formatNumber(cost)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        equipped -> FuelEmerald
+                        unlocked -> TurboCyan
+                        canAfford -> TrophyGold
+                        else -> MaterialTheme.colorScheme.error
+                    }
+                )
+                if (categoryBadge != null) {
+                    Surface(
+                        color = AsphaltDeep,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.border(1.dp, TurboCyan.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                    ) {
+                        Text(
+                            text = categoryBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurboCyan,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-            )
+            }
         }
     }
 }
@@ -981,12 +1054,12 @@ private fun MyRigsList(
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             containerColor = AsphaltSurface,
-            title = { Text("New Custom Vehicle Slot", color = Color.White) },
+            title = { Text("Новый слот транспорта", color = Color.White) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { if (it.length <= 24) newName = it },
-                    label = { Text("Vehicle Name") },
+                    label = { Text("Имя машины") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -994,18 +1067,18 @@ private fun MyRigsList(
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateNew(newName.ifBlank { "Custom Rig ${builds.size + 1}" })
+                        onCreateNew(newName.ifBlank { "Машина ${builds.size + 1}" })
                         newName = ""
                         showCreateDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SunsetOrange)
                 ) {
-                    Text("Create")
+                    Text("Создать")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancel")
+                    Text("Отмена")
                 }
             }
         )
@@ -1028,7 +1101,7 @@ private fun MyRigsList(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("CREATE NEW CUSTOM RIG", style = MaterialTheme.typography.labelLarge)
+                Text("СОЗДАТЬ НОВУЮ МАШИНУ", style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -1053,6 +1126,12 @@ private fun MyRigsList(
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val rigIcon = when (chassis) {
+                        ChassisType.MOTO, ChassisType.QUAD -> Icons.Rounded.TwoWheeler
+                        ChassisType.BUS -> Icons.Rounded.DirectionsBus
+                        ChassisType.PLANE, ChassisType.HELI -> Icons.Rounded.Flight
+                        else -> Icons.Rounded.DirectionsCar
+                    }
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -1061,7 +1140,7 @@ private fun MyRigsList(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DirectionsCar,
+                            imageVector = rigIcon,
                             contentDescription = item.name,
                             tint = parsePaintColor(item.paintHex)
                         )
@@ -1156,7 +1235,7 @@ private fun TracksList(
                         Spacer(modifier = Modifier.height(4.dp))
                         if (unlocked) {
                             Text(
-                                text = "Best: ${formatNumber(best)}m / ${formatNumber(track.summitDistanceMeters)}m • Gravity ${track.gravity}m/s²",
+                                text = "Рекорд: ${formatNumber(best)}м / ${formatNumber(track.summitDistanceMeters)}м • Гравитация ${track.gravity}м/с²",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TurboCyan
                             )
@@ -1172,7 +1251,7 @@ private fun TracksList(
                             )
                         } else {
                             Text(
-                                text = "Summit Target: ${formatNumber(track.summitDistanceMeters)}m • Gravity ${track.gravity}m/s²",
+                                text = "Цель вершин: ${formatNumber(track.summitDistanceMeters)}м • Гравитация ${track.gravity}м/с²",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TrophyGold
                             )
@@ -1180,17 +1259,137 @@ private fun TracksList(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     when {
-                        selected -> Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected Track", tint = FuelEmerald, modifier = Modifier.size(28.dp))
+                        selected -> Icon(Icons.Rounded.CheckCircle, contentDescription = "Выбранная трасса", tint = FuelEmerald, modifier = Modifier.size(28.dp))
                         unlocked -> Surface(color = TurboCyan.copy(alpha = 0.16f), shape = RoundedCornerShape(10.dp)) {
-                            Text("SELECT", style = MaterialTheme.typography.labelLarge, color = TurboCyan, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                            Text("ВЫБРАТЬ", style = MaterialTheme.typography.labelLarge, color = TurboCyan, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                         }
                         else -> Surface(color = TrophyGold.copy(alpha = 0.16f), shape = RoundedCornerShape(10.dp)) {
                             Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Lock, contentDescription = "Locked", tint = TrophyGold, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Lock, contentDescription = "Заблокировано", tint = TrophyGold, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(formatNumber(track.unlockCost), style = MaterialTheme.typography.labelLarge, color = TrophyGold)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissionsList(
+    profile: PlayerProfile,
+    onClaim: (MissionType) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 8.dp)
+    ) {
+        items(MissionType.entries) { mission ->
+            val tier = profile.missionTier(mission)
+            val target = mission.targetForTier(tier)
+            val current = profile.missionValue(mission)
+            val reward = mission.rewardForTier(tier)
+            val ready = current >= target
+            val progress = (current.toFloat() / target.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (ready) AsphaltCard else AsphaltSurface
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (ready) 1.8.dp else 1.dp,
+                        color = if (ready) TrophyGold else AsphaltBorder,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = mission.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = TurboCyan.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "TIER $tier",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TurboCyan,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = mission.descriptionForTier(tier),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = if (ready) FuelEmerald else SunsetOrange,
+                            trackColor = AsphaltCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${formatNumber(current.coerceAtMost(target))} / ${formatNumber(target)} ${mission.unitLabelRu}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ready) FuelEmerald else TurboCyan
+                            )
+                            Text(
+                                text = "+${formatNumber(reward)} coins",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TrophyGold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Button(
+                        onClick = { onClaim(mission) },
+                        enabled = ready,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (ready) TrophyGold else AsphaltCard,
+                            contentColor = AsphaltDeep,
+                            disabledContainerColor = AsphaltCard,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("claim_mission_${mission.id}")
+                    ) {
+                        Text(
+                            text = if (ready) "CLAIM" else "ACTIVE",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -1211,8 +1410,8 @@ private fun RunHistoryList(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = TrophyGold, modifier = Modifier.size(44.dp))
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("No races logged yet", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                Text("Tap RACE NOW to test your 3D custom rig!", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Пока нет записей заездов", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text("Нажмите «В ГОНКУ», чтобы испытать свой транспорт!", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         return
@@ -1241,11 +1440,11 @@ private fun RunHistoryList(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("${track.displayName} • ${run.buildName}", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        Text("${run.flipsCount} flips • +${run.airTimeBonus} air bonus", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${run.flipsCount} сальто • +${run.airTimeBonus} бонус воздуха", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("${formatNumber(run.distanceMeters)}m", style = MaterialTheme.typography.titleLarge, color = TurboCyan)
-                        Text("+${formatNumber(run.coinsCollected)} coins", style = MaterialTheme.typography.labelLarge, color = TrophyGold)
+                        Text("${formatNumber(run.distanceMeters)}м", style = MaterialTheme.typography.titleLarge, color = TurboCyan)
+                        Text("+${formatNumber(run.coinsCollected)} монет", style = MaterialTheme.typography.labelLarge, color = TrophyGold)
                     }
                 }
             }

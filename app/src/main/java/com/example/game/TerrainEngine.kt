@@ -68,10 +68,24 @@ data class TerrainSample(
     val normalY: Float
 )
 
-data class CoinSpawn(
+enum class PowerUpType(val label: String, val durationSeconds: Float) {
+    MAGNET("MAGNET", 9.0f),
+    SHIELD("SHIELD", 16.0f),
+    DOUBLE_COINS("2X COINS", 10.0f)
+}
+
+data class PowerUpSpawn(
     val id: Int,
     val x: Float,
     val y: Float,
+    val type: PowerUpType,
+    var collected: Boolean = false
+)
+
+data class CoinSpawn(
+    val id: Int,
+    var x: Float,
+    var y: Float,
     val value: Long,
     var collected: Boolean = false
 )
@@ -378,5 +392,33 @@ class TerrainEngine(private val track: TrackType) {
             x += period
         }
         return crates
+    }
+
+    fun generatePowerUpsChunk(
+        fromX: Float,
+        toX: Float,
+        nextPowerUpIdStart: Int
+    ): List<PowerUpSpawn> {
+        val list = mutableListOf<PowerUpSpawn>()
+        var id = nextPowerUpIdStart
+        val period = 140f
+        val firstX = (((fromX / period).toInt() + 1) * period).coerceAtLeast(108f)
+        var x = firstX
+        val types = PowerUpType.entries
+        while (x < toX) {
+            if (bridgeAt(x) == null) {
+                val type = types[(id - 1) % types.size]
+                list.add(
+                    PowerUpSpawn(
+                        id = id++,
+                        x = x,
+                        y = heightAt(x) + 1.35f,
+                        type = type
+                    )
+                )
+            }
+            x += period
+        }
+        return list
     }
 }

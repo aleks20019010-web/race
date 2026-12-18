@@ -150,9 +150,14 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
         val model = vehicleModel ?: return
         prog.use(elapsedSec)
 
+        val chassis = ChassisType.fromId(targetBuild.chassisId)
         val yawRad = Math.toRadians(userYawDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(userPitchDeg.toDouble()).toFloat()
-        val dist = 5.35f
+        val dist = when (chassis) {
+            ChassisType.BUS -> 6.80f
+            ChassisType.PLANE, ChassisType.HELI -> 6.10f
+            else -> 5.35f
+        }
         val camX = cos(pitchRad) * sin(yawRad) * dist
         val camY = 0.72f + sin(pitchRad) * dist
         val camZ = cos(pitchRad) * cos(yawRad) * dist
@@ -184,7 +189,6 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
         stageMesh.draw(prog)
 
         // 3. 3D Custom Vehicle with contact shadow on turntable
-        val chassis = ChassisType.fromId(targetBuild.chassisId)
         val wheel = WheelType.fromId(targetBuild.wheelId)
         val susp = SuspensionKit.fromId(targetBuild.suspensionKitId)
 
@@ -281,53 +285,70 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
                 c0 * groundOuter, groundY, s0 * groundOuter,
                 outerColor
             )
-            // Distant 360-degree mountain ridge ring around garage horizon
+        }
+        val mtSegments = 64
+        for (i in 0 until mtSegments) {
+            val a0 = (i.toFloat() / mtSegments) * (2f * Math.PI.toFloat())
+            val a1 = ((i + 1).toFloat() / mtSegments) * (2f * Math.PI.toFloat())
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
             val rMt = 26f
-            val h0 = 2.6f + sin(a0 * 5f) * 1.4f
-            val h1 = 2.6f + sin(a1 * 5f) * 1.4f
-            stageMesh.addQuad(
-                c0 * rMt, groundY, s0 * rMt,
-                c1 * rMt, groundY, s1 * rMt,
-                c1 * rMt, h1, s1 * rMt,
-                c0 * rMt, h0, s0 * rMt,
-                track.hillBack,
-                emissive = 0.12f
-            )
+            val h0 = 2.7f + sin(a0 * 5f) * 1.45f + cos(a0 * 3f) * 0.65f
+            val h1 = 2.7f + sin(a1 * 5f) * 1.45f + cos(a1 * 3f) * 0.65f
+            val peakCol = androidx.compose.ui.graphics.lerp(track.hillBack, Color.White, 0.14f)
+            val baseCol = androidx.compose.ui.graphics.lerp(track.hillBack, Color(0xFF0F172A), 0.25f)
+            stageMesh.addVertex(c0 * rMt, groundY, s0 * rMt, -c0, 0.25f, -s0, baseCol.red, baseCol.green, baseCol.blue, 0.10f)
+            stageMesh.addVertex(c1 * rMt, groundY, s1 * rMt, -c1, 0.25f, -s1, baseCol.red, baseCol.green, baseCol.blue, 0.10f)
+            stageMesh.addVertex(c1 * rMt, h1, s1 * rMt, -c1, 0.45f, -s1, peakCol.red, peakCol.green, peakCol.blue, 0.14f)
+
+            stageMesh.addVertex(c0 * rMt, groundY, s0 * rMt, -c0, 0.25f, -s0, baseCol.red, baseCol.green, baseCol.blue, 0.10f)
+            stageMesh.addVertex(c1 * rMt, h1, s1 * rMt, -c1, 0.45f, -s1, peakCol.red, peakCol.green, peakCol.blue, 0.14f)
+            stageMesh.addVertex(c0 * rMt, h0, s0 * rMt, -c0, 0.45f, -s0, peakCol.red, peakCol.green, peakCol.blue, 0.14f)
         }
 
         // Subtle racing lane dashes on turntable deck
         for (dx in floatArrayOf(-1.5f, -0.5f, 0.5f, 1.5f)) {
-            stageMesh.addBox(dx, 0.012f, 0f, 0.52f, 0.01f, 0.14f, Color(0xFF475569))
+            stageMesh.addRoundedBox(dx, 0.012f, 0f, 0.52f, 0.014f, 0.14f, 0.02f, Color(0xFF475569))
         }
 
         // Biome signature props perched solidly on the outer turntable ring
         when (track) {
             TrackType.COUNTRYSIDE -> {
-                stageMesh.addCylinderY(-1.85f, -0.05f, -1.65f, 0.12f, 0.09f, 0.90f, 6, Color(0xFF6B4226))
-                stageMesh.addSphere(-1.85f, 1.05f, -1.65f, 0.55f, 0.45f, 0.55f, 4, 8, Color(0xFF38B000))
-                stageMesh.addBox(1.85f, 0.25f, -1.55f, 0.10f, 0.54f, 0.10f, Color.White)
+                stageMesh.addCylinderY(-1.85f, -0.05f, -1.65f, 0.12f, 0.08f, 0.90f, 8, Color(0xFF6B4226))
+                stageMesh.addOrganicRock(-1.85f, 1.05f, -1.65f, 0.56f, 0.46f, 0.54f, 3, 5, 8, Color(0xFF38B000))
+                stageMesh.addCylinderY(1.85f, -0.02f, -1.55f, 0.06f, 0.05f, 0.56f, 7, Color.White)
             }
             TrackType.FOREST -> {
-                stageMesh.addCylinderY(-1.85f, -0.05f, -1.65f, 0.11f, 0.07f, 0.95f, 6, Color(0xFF4A3122))
-                stageMesh.addConeY(-1.85f, 0.5f, -1.65f, 0.55f, 1.1f, 7, Color(0xFF266E33))
-                stageMesh.addSphere(1.80f, 0.16f, -1.55f, 0.36f, 0.26f, 0.32f, 4, 7, Color(0xFF64748B))
+                stageMesh.addCylinderY(-1.85f, -0.05f, -1.65f, 0.11f, 0.07f, 0.95f, 8, Color(0xFF4A3122))
+                stageMesh.addConeY(-1.85f, 0.5f, -1.65f, 0.55f, 1.1f, 10, Color(0xFF266E33))
+                stageMesh.addOrganicRock(1.80f, 0.16f, -1.55f, 0.36f, 0.26f, 0.32f, 7, 4, 8, Color(0xFF64748B))
             }
             TrackType.CANYON -> {
-                stageMesh.addTaperedBox(-1.85f, -0.05f, -1.65f, 0.85f, 0.75f, 0.55f, 0.5f, 1.00f, color = Color(0xFFA23E48))
-                stageMesh.addCylinderY(1.80f, -0.05f, -1.55f, 0.10f, 0.09f, 1.15f, 7, Color(0xFF2E7D32))
+                stageMesh.addOrganicRock(-1.85f, 0.42f, -1.65f, 0.48f, 0.52f, 0.42f, 11, 5, 8, Color(0xFFA23E48))
+                stageMesh.addCylinderY(1.80f, -0.05f, -1.55f, 0.10f, 0.09f, 1.15f, 9, Color(0xFF2E7D32))
+                stageMesh.addSphere(1.80f, 1.10f, -1.55f, 0.09f, 0.09f, 0.09f, 3, 6, Color(0xFF2E7D32))
+                stageMesh.addCurvedTube(
+                    listOf(
+                        Triple(1.85f, 0.58f, -1.55f),
+                        Triple(2.04f, 0.65f, -1.55f),
+                        Triple(2.08f, 0.92f, -1.55f)
+                    ),
+                    0.09f,
+                    Color(0xFF2E7D32)
+                )
             }
             TrackType.ARCTIC -> {
-                stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.38f, 1.35f, 5, Color(0xFF7DD3FC), 0.35f)
-                stageMesh.addConeY(1.85f, -0.05f, -1.55f, 0.30f, 1.00f, 5, Color(0xFFE0F2FE), 0.28f)
+                stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.38f, 1.35f, 8, Color(0xFF7DD3FC), 0.35f)
+                stageMesh.addConeY(1.85f, -0.05f, -1.55f, 0.30f, 1.00f, 8, Color(0xFFE0F2FE), 0.28f)
             }
             TrackType.VOLCANO -> {
-                stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.48f, 1.30f, 6, Color(0xFF1F1619))
-                stageMesh.addSphere(-1.85f, 1.15f, -1.65f, 0.16f, 0.18f, 0.16f, 4, 6, Color(0xFFFF5400), 0.95f)
+                stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.48f, 1.30f, 9, Color(0xFF1F1619))
+                stageMesh.addSphere(-1.85f, 1.15f, -1.65f, 0.16f, 0.18f, 0.16f, 4, 7, Color(0xFFFF5400), 0.95f)
             }
             TrackType.MOON -> {
-                stageMesh.addRingY(-1.85f, 0.04f, -1.65f, 0.45f, 0.12f, 10, Color(0xFF475569))
-                stageMesh.addCylinderY(1.85f, -0.05f, -1.55f, 0.08f, 0.06f, 1.15f, 6, Color(0xFF1E293B))
-                stageMesh.addSphere(1.85f, 1.15f, -1.55f, 0.14f, 0.14f, 0.14f, 4, 8, Color(0xFF00E5FF), 0.95f)
+                stageMesh.addRingY(-1.85f, 0.04f, -1.65f, 0.45f, 0.12f, 14, Color(0xFF475569))
+                stageMesh.addCylinderY(1.85f, -0.05f, -1.55f, 0.08f, 0.06f, 1.15f, 8, Color(0xFF1E293B))
+                stageMesh.addSphere(1.85f, 1.15f, -1.55f, 0.14f, 0.14f, 0.14f, 5, 9, Color(0xFF00E5FF), 0.95f)
             }
         }
     }

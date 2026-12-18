@@ -25,7 +25,9 @@ data class PlayerProfileEntity(
     val unlockedChassisCsv: String = "buggy",
     val unlockedWheelsCsv: String = "all_terrain",
     val unlockedModulesCsv: String = "drive:rwd,aero:none,susp:standard,boost:stock",
-    val unlockedTracksCsv: String = "countryside"
+    val unlockedTracksCsv: String = "countryside",
+    val missionTiersCsv: String = "",
+    val missionProgressCsv: String = ""
 )
 
 @Entity(tableName = "custom_builds")
@@ -103,7 +105,7 @@ interface GameDao {
         CustomBuildEntity::class,
         RaceRunEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class HillRushDatabase : RoomDatabase() {

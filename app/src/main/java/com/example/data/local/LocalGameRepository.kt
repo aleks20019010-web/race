@@ -6,8 +6,10 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.MissionType
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
+import com.example.data.RunSummaryStats
 import com.example.data.SuspensionKit
 import com.example.data.TrackType
 import com.example.data.UpgradePart
@@ -228,25 +230,30 @@ class LocalGameRepository(
     suspend fun recordRaceResult(
         build: CustomBuild,
         track: TrackType,
-        distanceMeters: Long,
-        coinsEarned: Long,
-        airTimeBonus: Long,
-        flipsCount: Int,
-        endReason: String
+        summary: RunSummaryStats
     ) {
         db.withTransaction {
             val profile = dao.getProfileOnce() ?: return@withTransaction
-            val safeDist = distanceMeters.coerceAtLeast(0L)
-            val safeCoins = coinsEarned.coerceAtLeast(0L)
+            val safeDist = summary.distanceMeters.coerceAtLeast(0L)
+            val safeCoins = summary.coinsEarned.coerceAtLeast(0L)
 
             val bestMap = parseBestMap(profile.bestDistancesCsv).toMutableMap()
             bestMap[track.id] = maxOf(bestMap[track.id] ?: 0L, safeDist)
+
+            val progressMap = parseBestMap(profile.missionProgressCsv).toMutableMap()
+            progressMap[MissionType.DISTANCE.id] = maxOf(progressMap[MissionType.DISTANCE.id] ?: 0L, safeDist)
+            progressMap[MissionType.FLIPS.id] = (progressMap[MissionType.FLIPS.id] ?: 0L) + summary.flipsCount.coerceAtLeast(0)
+            progressMap[MissionType.CRATES.id] = (progressMap[MissionType.CRATES.id] ?: 0L) + summary.cratesSmashed.coerceAtLeast(0)
+            progressMap[MissionType.WHEELIES.id] = (progressMap[MissionType.WHEELIES.id] ?: 0L) + summary.wheelieSeconds.coerceAtLeast(0)
+            progressMap[MissionType.BOOSTS.id] = (progressMap[MissionType.BOOSTS.id] ?: 0L) + summary.boostsHit.coerceAtLeast(0)
+            progressMap[MissionType.COINS.id] = (progressMap[MissionType.COINS.id] ?: 0L) + safeCoins
 
             val updatedProfile = profile.copy(
                 coins = profile.coins + safeCoins,
                 totalDistanceMeters = profile.totalDistanceMeters + safeDist,
                 totalCoinsEarned = profile.totalCoinsEarned + safeCoins,
-                bestDistancesCsv = bestMap.entries.joinToString(",") { "${it.key}:${it.value}" }
+                bestDistancesCsv = bestMap.entries.joinToString(",") { "${it.key}:${it.value}" },
+                missionProgressCsv = progressMap.entries.joinToString(",") { "${it.key}:${it.value}" }
             )
             dao.upsertProfile(updatedProfile)
             dao.insertRun(
@@ -256,11 +263,38 @@ class LocalGameRepository(
                     trackId = track.id,
                     distanceMeters = safeDist,
                     coinsCollected = safeCoins,
-                    airTimeBonus = airTimeBonus.coerceAtLeast(0L),
-                    flipsCount = flipsCount.coerceAtLeast(0),
-                    endReason = endReason
+                    airTimeBonus = summary.airTimeBonus.coerceAtLeast(0L),
+                    flipsCount = summary.flipsCount.coerceAtLeast(0),
+                    endReason = summary.endReason
                 )
             )
+        }
+    }
+
+    suspend fun claimMissionReward(mission: MissionType): Long? {
+        return db.withTransaction {
+            val profile = dao.getProfileOnce() ?: return@withTransaction null
+            val tierMap = parseIntMap(profile.missionTiersCsv).toMutableMap()
+            val progressMap = parseBestMap(profile.missionProgressCsv).toMutableMap()
+            val tier = (tierMap[mission.id] ?: 1).coerceAtLeast(1)
+            val target = mission.targetForTier(tier)
+            val current = progressMap[mission.id] ?: 0L
+            if (current < target) return@withTransaction null
+
+            val reward = mission.rewardForTier(tier)
+            tierMap[mission.id] = tier + 1
+            if (mission != MissionType.DISTANCE) {
+                progressMap[mission.id] = (current - target).coerceAtLeast(0L)
+            }
+            dao.upsertProfile(
+                profile.copy(
+                    coins = profile.coins + reward,
+                    totalCoinsEarned = profile.totalCoinsEarned + reward,
+                    missionTiersCsv = tierMap.entries.joinToString(",") { "${it.key}:${it.value}" },
+                    missionProgressCsv = progressMap.entries.joinToString(",") { "${it.key}:${it.value}" }
+                )
+            )
+            reward
         }
     }
 }
@@ -282,6 +316,20 @@ private fun parseBestMap(csv: String): Map<String, Long> =
         }
         .toMap()
 
+private fun parseIntMap(csv: String): Map<String, Int> =
+    csv.split(',')
+        .mapNotNull { entry ->
+            val parts = entry.split(':')
+            if (parts.size == 2) {
+                val key = parts[0].trim()
+                val value = parts[1].trim().toIntOrNull()
+                if (key.isNotEmpty() && value != null) key to value else null
+            } else {
+                null
+            }
+        }
+        .toMap()
+
 private fun PlayerProfileEntity.toDomain(): PlayerProfile = PlayerProfile(
     coins = coins,
     totalDistanceMeters = totalDistanceMeters,
@@ -292,7 +340,9 @@ private fun PlayerProfileEntity.toDomain(): PlayerProfile = PlayerProfile(
     unlockedChassis = parseCsv(unlockedChassisCsv),
     unlockedWheels = parseCsv(unlockedWheelsCsv),
     unlockedModules = parseCsv(unlockedModulesCsv),
-    unlockedTracks = parseCsv(unlockedTracksCsv)
+    unlockedTracks = parseCsv(unlockedTracksCsv),
+    missionTiers = parseIntMap(missionTiersCsv),
+    missionProgress = parseBestMap(missionProgressCsv)
 )
 
 private fun CustomBuildEntity.toDomain(): CustomBuild = CustomBuild(

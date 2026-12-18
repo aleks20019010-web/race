@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 enum class ChassisType(
     val id: String,
     val displayName: String,
+    val categoryLabel: String,
     val tagline: String,
     val unlockCost: Long,
     val mass: Float,
@@ -14,11 +15,15 @@ enum class ChassisType(
     val basePower: Float,
     val maxSpeedKmh: Float,
     val baseFuelSeconds: Float,
-    val defaultPaintHex: String
+    val defaultPaintHex: String,
+    val isSingleTrack: Boolean = false,
+    val airLiftMaxRatio: Float = 0f,
+    val maxLiftAltitudeMeters: Float = 0f
 ) {
     BUGGY(
         id = "buggy",
         displayName = "Dune Buggy",
+        categoryLabel = "CAR",
         tagline = "Lightweight tubular frame for snappy air flips",
         unlockCost = 0L,
         mass = 0.88f,
@@ -30,9 +35,41 @@ enum class ChassisType(
         baseFuelSeconds = 38f,
         defaultPaintHex = "#FF6B1A"
     ),
+    MOTO(
+        id = "moto",
+        displayName = "Dirt Bike",
+        categoryLabel = "MOTO",
+        tagline = "Nimble single-track motocross bike built for rapid flips",
+        unlockCost = 1800L,
+        mass = 0.64f,
+        wheelBase = 1.64f,
+        chassisWidth = 2.05f,
+        chassisHeight = 0.72f,
+        basePower = 20.5f,
+        maxSpeedKmh = 112f,
+        baseFuelSeconds = 36f,
+        defaultPaintHex = "#00E5FF",
+        isSingleTrack = true
+    ),
+    QUAD(
+        id = "quad",
+        displayName = "Trail ATV Quad",
+        categoryLabel = "QUAD",
+        tagline = "Wide 4-wheel ATV with punchy torque for steep hills",
+        unlockCost = 3200L,
+        mass = 0.78f,
+        wheelBase = 1.72f,
+        chassisWidth = 2.24f,
+        chassisHeight = 0.80f,
+        basePower = 22.0f,
+        maxSpeedKmh = 102f,
+        baseFuelSeconds = 40f,
+        defaultPaintHex = "#1FE074"
+    ),
     BAJA(
         id = "baja",
         displayName = "Baja Trophy",
+        categoryLabel = "CAR",
         tagline = "Long-wheelbase desert racer built for rough jumps",
         unlockCost = 4500L,
         mass = 1.04f,
@@ -44,9 +81,25 @@ enum class ChassisType(
         baseFuelSeconds = 41f,
         defaultPaintHex = "#1FE074"
     ),
+    BUS(
+        id = "bus",
+        displayName = "Expedition Bus",
+        categoryLabel = "BUS",
+        tagline = "Heavy long-body passenger bus with massive fuel tank",
+        unlockCost = 6500L,
+        mass = 1.82f,
+        wheelBase = 3.05f,
+        chassisWidth = 4.10f,
+        chassisHeight = 1.38f,
+        basePower = 27.6f,
+        maxSpeedKmh = 92f,
+        baseFuelSeconds = 54f,
+        defaultPaintHex = "#FFC82C"
+    ),
     MONSTER(
         id = "monster",
         displayName = "Monster Frame",
+        categoryLabel = "CAR",
         tagline = "Heavy armored chassis with massive ground clearance",
         unlockCost = 10000L,
         mass = 1.26f,
@@ -58,9 +111,25 @@ enum class ChassisType(
         baseFuelSeconds = 37f,
         defaultPaintHex = "#FF3B5C"
     ),
+    SUPERCAR(
+        id = "supercar",
+        displayName = "Hyper GT",
+        categoryLabel = "CAR",
+        tagline = "Low-slung twin-intake supercar with blistering top speed",
+        unlockCost = 14000L,
+        mass = 0.92f,
+        wheelBase = 2.24f,
+        chassisWidth = 2.84f,
+        chassisHeight = 0.68f,
+        basePower = 26.8f,
+        maxSpeedKmh = 134f,
+        baseFuelSeconds = 39f,
+        defaultPaintHex = "#FF3B5C"
+    ),
     RALLY(
         id = "rally",
         displayName = "Apex Rally",
+        categoryLabel = "CAR",
         tagline = "Low-drag aero coupe engineered for blistering speed",
         unlockCost = 18000L,
         mass = 0.96f,
@@ -72,9 +141,44 @@ enum class ChassisType(
         baseFuelSeconds = 40f,
         defaultPaintHex = "#00E5FF"
     ),
+    PLANE(
+        id = "plane",
+        displayName = "Stunt Biplane",
+        categoryLabel = "PLANE",
+        tagline = "Ground-bound racing biplane with soft jump glide",
+        unlockCost = 20000L,
+        mass = 1.06f,
+        wheelBase = 2.22f,
+        chassisWidth = 3.15f,
+        chassisHeight = 0.96f,
+        basePower = 24.5f,
+        maxSpeedKmh = 122f,
+        baseFuelSeconds = 45f,
+        defaultPaintHex = "#FF6B1A",
+        airLiftMaxRatio = 0.28f,
+        maxLiftAltitudeMeters = 3.4f
+    ),
+    HELI(
+        id = "heli",
+        displayName = "Rescue Rotor",
+        categoryLabel = "HELI",
+        tagline = "Wheeled terrain helicopter with low-altitude rotor cushion",
+        unlockCost = 24000L,
+        mass = 1.16f,
+        wheelBase = 2.26f,
+        chassisWidth = 3.20f,
+        chassisHeight = 1.24f,
+        basePower = 25.4f,
+        maxSpeedKmh = 114f,
+        baseFuelSeconds = 48f,
+        defaultPaintHex = "#A855F7",
+        airLiftMaxRatio = 0.34f,
+        maxLiftAltitudeMeters = 3.0f
+    ),
     LUNAR(
         id = "lunar",
         displayName = "Lunar Crawler",
+        categoryLabel = "ROVER",
         tagline = "Wide gyro-balanced space hull for mega airtime",
         unlockCost = 28000L,
         mass = 1.02f,
@@ -513,6 +617,53 @@ data class CustomBuild(
     }.coerceIn(1, 10)
 }
 
+enum class MissionType(
+    val id: String,
+    val title: String,
+    val unitLabelRu: String,
+    val baseTarget: Long,
+    val targetStep: Long,
+    val baseRewardCoins: Long
+) {
+    DISTANCE("distance", "Покоритель холмов", "м рекорд", 1_500L, 1_500L, 1_200L),
+    FLIPS("flips", "Воздушный акробат", "сальто", 5L, 5L, 1_400L),
+    CRATES("crates", "Крушитель", "ящиков и бочек", 8L, 8L, 1_300L),
+    WHEELIES("wheelies", "Король вилли", "сек на заднем", 6L, 6L, 1_500L),
+    BOOSTS("boosts", "Форсаж", "ускорителей", 6L, 6L, 1_600L),
+    COINS("coins", "Золотая лихорадка", "монет собрано", 6_000L, 6_000L, 2_200L);
+
+    fun targetForTier(tier: Int): Long {
+        val t = tier.coerceAtLeast(1)
+        return baseTarget + (t - 1) * targetStep
+    }
+
+    fun rewardForTier(tier: Int): Long {
+        val t = tier.coerceAtLeast(1)
+        return baseRewardCoins + (t - 1) * 750L
+    }
+
+    fun descriptionForTier(tier: Int): String = when (this) {
+        DISTANCE -> "Преодолейте ${targetForTier(tier)}м за один заезд"
+        FLIPS -> "Совершите ${targetForTier(tier)} сальто в воздухе"
+        CRATES -> "Разбейте ${targetForTier(tier)} ящиков или бочек"
+        WHEELIES -> "Удерживайте вилли ${targetForTier(tier)} сек"
+        BOOSTS -> "Используйте ${targetForTier(tier)} ускорителей или бонусов"
+        COINS -> "Заработайте ${targetForTier(tier)} монет за заезды"
+    }
+}
+
+data class RunSummaryStats(
+    val distanceMeters: Long,
+    val coinsEarned: Long,
+    val airTimeBonus: Long,
+    val flipsCount: Int,
+    val cratesSmashed: Int = 0,
+    val wheelieSeconds: Int = 0,
+    val boostsHit: Int = 0,
+    val maxCombo: Int = 1,
+    val endReason: String
+)
+
 data class PlayerProfile(
     val coins: Long = 3500L,
     val totalDistanceMeters: Long = 0L,
@@ -528,9 +679,13 @@ data class PlayerProfile(
         "susp:${SuspensionKit.STANDARD.id}",
         "boost:${BoostModule.STOCK.id}"
     ),
-    val unlockedTracks: Set<String> = setOf(TrackType.COUNTRYSIDE.id)
+    val unlockedTracks: Set<String> = setOf(TrackType.COUNTRYSIDE.id),
+    val missionTiers: Map<String, Int> = emptyMap(),
+    val missionProgress: Map<String, Long> = emptyMap()
 ) {
     fun bestDistanceFor(track: TrackType): Long = bestDistances[track.id] ?: 0L
+    fun missionTier(mission: MissionType): Int = (missionTiers[mission.id] ?: 1).coerceAtLeast(1)
+    fun missionValue(mission: MissionType): Long = (missionProgress[mission.id] ?: 0L).coerceAtLeast(0L)
 }
 
 data class RaceRun(

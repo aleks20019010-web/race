@@ -1,14 +1,14 @@
 <resources>
-    <string name="app_name">Hill Rush</string>
-    <string name="race_now">RACE NOW</string>
-    <string name="garage_title">GARAGE</string>
-    <string name="tracks_title">TRACKS</string>
-    <string name="history_title">RUN LOG</string>
-    <string name="brake_label">BRAKE</string>
-    <string name="gas_label">GAS</string>
-    <string name="nitro_label">NITRO</string>
-    <string name="cd_pause_race">Pause race</string>
-    <string name="cd_fuel_gauge">Fuel gauge</string>
-    <string name="cd_coin_balance">Coin balance</string>
-    <string name="cd_camera_mode">Switch camera angle</string>
+    <string name="app_name">Хилл Раш 3D</string>
+    <string name="race_now">В ГОНКУ</string>
+    <string name="garage_title">ГАРАЖ</string>
+    <string name="tracks_title">ТРАССЫ</string>
+    <string name="history_title">ИСТОРИЯ ЗАЕЗДОВ</string>
+    <string name="brake_label">ТОРМОЗ</string>
+    <string name="gas_label">ГАЗ</string>
+    <string name="nitro_label">НИТРО</string>
+    <string name="cd_pause_race">Пауза гонки</string>
+    <string name="cd_fuel_gauge">Уровень топлива</string>
+    <string name="cd_coin_balance">Баланс монет</string>
+    <string name="cd_camera_mode">Переключить камеру</string>
 </resources>

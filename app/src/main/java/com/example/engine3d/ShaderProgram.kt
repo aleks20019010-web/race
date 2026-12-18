@@ -22,6 +22,7 @@ class ShaderProgram {
     val uTimeSec: Int
     val uMatMode: Int
     val uNightFactor: Int
+    val uSpeedFactor: Int
 
     init {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
@@ -56,14 +57,16 @@ class ShaderProgram {
         uTimeSec = GLES20.glGetUniformLocation(programId, "uTimeSec")
         uMatMode = GLES20.glGetUniformLocation(programId, "uMatMode")
         uNightFactor = GLES20.glGetUniformLocation(programId, "uNightFactor")
+        uSpeedFactor = GLES20.glGetUniformLocation(programId, "uSpeedFactor")
     }
 
-    fun use(timeSec: Float = 0f, nightFactor: Float = 0f) {
+    fun use(timeSec: Float = 0f, nightFactor: Float = 0f, speedFactor: Float = 0f) {
         GLES20.glUseProgram(programId)
         GLES20.glUniform1f(uAlpha, 1.0f)
         GLES20.glUniform1f(uTimeSec, timeSec)
         GLES20.glUniform1f(uMatMode, MAT_TERRAIN)
         GLES20.glUniform1f(uNightFactor, nightFactor)
+        GLES20.glUniform1f(uSpeedFactor, speedFactor)
     }
 
     fun setMaterialMode(mode: Float) {
@@ -87,6 +90,7 @@ class ShaderProgram {
         const val MAT_VEHICLE = 1.0f
         const val MAT_LIQUID = 2.0f
         const val MAT_EFFECT = 3.0f
+        const val MAT_SHADOW = 4.0f
 
         private const val VERTEX_SHADER = """
             uniform mat4 uMvpMatrix;
@@ -127,6 +131,7 @@ class ShaderProgram {
             uniform float uTimeSec;
             uniform float uMatMode;
             uniform float uNightFactor;
+            uniform float uSpeedFactor;
 
             varying vec3 vWorldPos;
             varying vec3 vLocalPos;
@@ -159,68 +164,118 @@ class ShaderProgram {
 
                 float emissiveAmt = clamp(vEmissive, 0.0, 1.0);
 
-                // Mode 3: Additive / Volumetric beams & shadows (bypass heavy lighting)
+                // Mode 4: Soft Feathered Radial Ground Shadows
+                if (uMatMode > 3.5) {
+                    float distSh = length(uCameraPos - vWorldPos);
+                    float fogSh = clamp(1.0 - exp(-distSh * uFogDensity * 0.7), 0.0, 0.75);
+                    float softAlpha = uAlpha * (emissiveAmt * emissiveAmt) * (1.0 - fogSh);
+                    gl_FragColor = vec4(vColor, softAlpha);
+                    return;
+                }
+
+                // Mode 3: Additive / Volumetric bloom beams, aurora & weather streaks
                 if (uMatMode > 2.5) {
                     float distEff = length(uCameraPos - vWorldPos);
-                    float fogEff = clamp(1.0 - exp(-distEff * uFogDensity * 0.5), 0.0, 0.6);
-                    vec3 effRgb = mix(vColor, uFogColor, fogEff * (1.0 - emissiveAmt));
-                    gl_FragColor = vec4(effRgb, uAlpha);
+                    float fogEff = clamp(1.0 - exp(-distEff * uFogDensity * 0.45), 0.0, 0.65);
+                    vec3 effRgb = mix(vColor, uFogColor, fogEff * (1.0 - emissiveAmt * 0.75));
+                    effRgb *= (1.0 + emissiveAmt * (1.8 + uSpeedFactor * 0.05));
+                    float effAlpha = uAlpha * mix(0.25, 1.0, emissiveAmt);
+                    gl_FragColor = vec4(effRgb, effAlpha);
                     return;
                 }
 
                 vec3 baseColor = vColor;
-                float specPower = 36.0;
-                float specStrength = 0.24;
+                float specPower = 48.0;
+                float specStrength = 0.32;
+                float fresnelBoost = 0.22;
 
-                // Mode 0: Procedural Terrain, Grass, Gravel, Bark & Cliff Strata Texture
+                // Mode 0: Procedural Terrain, Road Gravel, Grass, Cliff Strata & Rock Fissures
                 if (uMatMode < 0.5 && emissiveAmt < 0.5) {
-                    float nCoarse = valueNoise(vWorldPos.xz * 1.6 + vWorldPos.y * 0.7);
-                    float nFine = valueNoise(vWorldPos.xy * 6.5 + vWorldPos.z * 3.1);
-                    float grain = (nCoarse - 0.5) * 0.16 + (nFine - 0.5) * 0.10;
-                    // Extra rock strata banding on vertical cliff walls (where abs(n.z) > 0.45)
-                    float cliffMask = smoothstep(0.35, 0.85, abs(n.z));
-                    float strata = sin(vWorldPos.y * 3.2 + nCoarse * 2.0) * 0.08 * cliffMask;
-                    baseColor = clamp(baseColor * (1.0 + grain + strata), 0.0, 1.0);
-                    specStrength = 0.10;
-                } else if (uMatMode > 0.5 && uMatMode < 1.5) {
-                    // Mode 1: Glossy Clearcoat Car Paint & Metallic Sheen
-                    float microMetal = (valueNoise(vLocalPos.xy * 18.0) - 0.5) * 0.04;
-                    baseColor = clamp(baseColor + microMetal, 0.0, 1.0);
-                    specPower = 64.0;
-                    specStrength = 0.52;
-                } else if (uMatMode > 1.5 && uMatMode < 2.5) {
-                    // Mode 2: Animated Water Ripples / Molten Magma Surface
-                    float w1 = sin(vWorldPos.x * 1.8 + uTimeSec * 2.6 + vWorldPos.z * 1.2);
-                    float w2 = cos(vWorldPos.z * 2.5 - uTimeSec * 2.1 + vWorldPos.x * 0.9);
-                    float wave = (w1 + w2) * 0.5;
-                    baseColor = clamp(baseColor * (1.0 + wave * 0.18), 0.0, 1.0);
-                    n = normalize(n + vec3(wave * 0.12, 0.0, w2 * 0.10));
+                    vec2 triUv = mix(vWorldPos.xz, vWorldPos.xy + vec2(vWorldPos.z * 0.65, 0.0), smoothstep(0.25, 0.78, abs(n.z)));
+                    float nCoarse = valueNoise(triUv * 1.35 + vWorldPos.y * 0.35);
+                    float nMed = valueNoise(triUv * 4.8 - vec2(vWorldPos.y * 1.1, 0.0));
+                    float nFine = valueNoise(triUv * 13.5);
+                    float nMicro = valueNoise(triUv * 32.0);
+
+                    float cliffMask = smoothstep(0.26, 0.78, abs(n.z) + abs(n.x) * 0.38);
+                    float roadMask = smoothstep(2.25, 1.45, abs(vWorldPos.z)) * smoothstep(0.55, 0.85, abs(n.y));
+
+                    // Sedimentary strata bands & rock fracture cracks on foreground cliffs & slopes
+                    float strataWave = sin(vWorldPos.y * 4.2 + nCoarse * 3.1 + vWorldPos.x * 0.25);
+                    float strata = strataWave * 0.16 * cliffMask;
+                    float crack = 1.0 - smoothstep(0.0, 0.16, abs(nMed - 0.5));
+                    float fissure = crack * 0.18 * (0.35 + 0.65 * cliffMask);
+
+                    // Crisp pebble/gravel grain + longitudinal wheel ruts on the road & shoulders
+                    float gravel = (nFine - 0.5) * 0.24 + (nMicro - 0.5) * 0.18 + (nMed - 0.5) * 0.18 + (nCoarse - 0.5) * 0.16;
+                    float tireRut = (exp(-pow((abs(vWorldPos.z) - 0.72) * 3.2, 2.0)) * 0.11) * roadMask;
+                    float pebbleBump = (nMicro - 0.5) * 0.28 + (nFine - 0.5) * 0.34;
+
+                    float bumpX = pebbleBump + (nCoarse - 0.5) * 0.22;
+                    float bumpY = (nFine - 0.5) * 0.24 * cliffMask;
+                    float bumpZ = (nMed - 0.5) * 0.34 + (nMicro - 0.5) * 0.22;
+                    n = normalize(n + vec3(bumpX, bumpY, bumpZ));
                     h = normalize(l + v);
-                    specPower = 72.0;
-                    specStrength = 0.65;
+
+                    float texMod = 1.0 + gravel + strata - fissure - tireRut;
+                    baseColor = clamp(baseColor * texMod, 0.0, 1.0);
+                    specPower = mix(28.0, 56.0, roadMask);
+                    specStrength = mix(0.14, 0.24, roadMask);
+                    fresnelBoost = mix(0.14, 0.20, roadMask);
+                } else if (uMatMode > 0.5 && uMatMode < 1.5) {
+                    // Mode 1: Automotive Metallic Clearcoat & Curved Specular Sheen
+                    float microMetal = (valueNoise(vLocalPos.xy * 24.0 + vLocalPos.z * 15.0) - 0.5) * 0.04;
+                    baseColor = clamp(baseColor + microMetal, 0.0, 1.0);
+                    specPower = 110.0;
+                    specStrength = 0.82;
+                    fresnelBoost = 0.55;
+                } else if (uMatMode > 1.5 && uMatMode < 2.5) {
+                    // Mode 2: Animated Water Ripples with Sky Fresnel / Molten Magma
+                    float w1 = sin(vWorldPos.x * 1.9 + uTimeSec * 2.6 + vWorldPos.z * 1.4);
+                    float w2 = cos(vWorldPos.z * 2.7 - uTimeSec * 2.2 + vWorldPos.x * 1.1);
+                    float w3 = sin((vWorldPos.x - vWorldPos.z) * 3.4 + uTimeSec * 1.8);
+                    float wave = (w1 + w2 + w3 * 0.5) * 0.4;
+                    baseColor = clamp(baseColor * (1.0 + wave * 0.24), 0.0, 1.0);
+                    n = normalize(n + vec3(wave * 0.18, 0.0, (w2 - w3 * 0.4) * 0.16));
+                    h = normalize(l + v);
+                    specPower = 120.0;
+                    specStrength = 0.92;
+                    fresnelBoost = 0.72;
                 }
 
-                // Hemisphere sky/ground ambient + subtle cavity darkening
                 float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-                vec3 ambient = mix(uAmbientBottom * 0.78, uAmbientTop, hemi);
+                vec3 ambient = mix(uAmbientBottom * 0.75, uAmbientTop, hemi);
 
                 float ndotl = dot(n, l);
                 float diff = max(ndotl, 0.0);
-                float wrapBounce = max(dot(n, vec3(-l.x * 0.6, 0.45, l.z)), 0.0) * 0.22;
+                float wrapDiff = max((ndotl + 0.35) / 1.35, 0.0) * 0.28;
+                float bounce = max(dot(n, vec3(-l.x * 0.55, 0.42, l.z)), 0.0) * 0.25;
 
                 float ndoth = max(dot(n, h), 0.0);
                 float specSharp = pow(ndoth, specPower) * specStrength;
-                float specBroad = pow(ndoth, 10.0) * (specStrength * 0.35);
-                float rim = pow(1.0 - max(dot(n, v), 0.0), 2.8) * (uMatMode > 0.5 ? 0.26 : 0.14);
+                float specBroad = pow(ndoth, 12.0) * (specStrength * 0.42);
 
-                float dayScale = mix(1.0, 0.38, clamp(uNightFactor, 0.0, 1.0));
-                vec3 lit = baseColor * (ambient * 0.58 * dayScale + diff * 0.84 * dayScale + wrapBounce * dayScale) +
-                           (vec3(1.0, 0.98, 0.94) * (specSharp + specBroad) * mix(1.0, 0.55, uNightFactor) + uAmbientTop * rim * dayScale);
+                float ndotv = max(dot(n, v), 0.0);
+                float fresnel = pow(1.0 - ndotv, 2.6);
+                vec3 skyRefl = mix(uAmbientTop, vec3(1.0, 0.99, 0.96), 0.48) * (fresnel * fresnelBoost);
 
-                vec3 finalRgb = mix(lit, baseColor * (1.28 + uNightFactor * 0.22), emissiveAmt);
+                float dayScale = mix(1.0, 0.35, clamp(uNightFactor, 0.0, 1.0));
+                vec3 lit = baseColor * (ambient * 0.52 * dayScale + (diff * 0.85 + wrapDiff + bounce) * dayScale) +
+                           (vec3(1.0, 0.97, 0.92) * (specSharp + specBroad) * mix(1.0, 0.58, uNightFactor) + skyRefl * dayScale);
+
+                // Volumetric God Rays & Sun Shaft Scattering
+                float sunScatter = pow(max(dot(v, l), 0.0), 18.0) * 0.38 * (1.0 - uNightFactor * 0.85);
+                lit += uFogColor * sunScatter;
+
+                // Filmic curve + Bloom glow threshold for high-intensity highlights
+                lit = lit / (vec3(1.0) + lit * 0.12);
+                vec3 bloom = max(lit - vec3(0.70), vec3(0.0)) * 0.72;
+                lit += bloom;
+
+                vec3 finalRgb = mix(lit, baseColor * (1.30 + uNightFactor * 0.28) * (1.0 + emissiveAmt * 1.5), emissiveAmt);
 
                 float dist = length(uCameraPos - vWorldPos);
-                float fogFactor = clamp(1.0 - exp(-dist * uFogDensity), 0.0, 0.88);
+                float fogFactor = clamp(1.0 - exp(-dist * uFogDensity * (1.0 + uSpeedFactor * 0.01)), 0.0, 0.90);
                 finalRgb = mix(finalRgb, uFogColor, fogFactor * (1.0 - emissiveAmt * 0.75));
 
                 gl_FragColor = vec4(finalRgb, uAlpha);

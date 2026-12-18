@@ -44,6 +44,25 @@ data class TireTrackMark(
     val ny: Float
 )
 
+data class DebrisPiece(
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var rotX: Float,
+    var rotY: Float,
+    val rxVel: Float,
+    val ryVel: Float,
+    val sx: Float,
+    val sy: Float,
+    val sz: Float,
+    val color: Color,
+    var life: Float,
+    val maxLife: Float
+)
+
 data class RaceHudSnapshot(
     val distanceMeters: Long = 0L,
     val summitTargetMeters: Long = 10_000L,
@@ -61,6 +80,15 @@ data class RaceHudSnapshot(
     val stuntAlert: String? = null,
     val surfaceAlert: String? = null,
     val timeOfDayLabel: String = "DAY",
+    val comboMultiplier: Int = 1,
+    val comboFraction: Float = 0f,
+    val magnetSeconds: Int = 0,
+    val shieldSeconds: Int = 0,
+    val doubleCoinsSeconds: Int = 0,
+    val cratesSmashed: Int = 0,
+    val wheelieSeconds: Int = 0,
+    val boostsHit: Int = 0,
+    val maxCombo: Int = 1,
     val endReason: String? = null
 )
 
@@ -114,6 +142,19 @@ class PhysicsEngine(
     var coinsCollected = 0L
     var airTimeBonusTotal = 0L
     var flipsCount = 0
+    var comboMultiplier = 1
+    var comboTimer = 0f
+    var maxComboReached = 1
+    var cratesSmashedCount = 0
+    var boostsHitCount = 0
+    var wheelieSecondsTotal = 0f
+    private var wheeliePulseTimer = 0f
+
+    // Active track power-up timers
+    var magnetTimer = 0f
+    var shieldTimer = 0f
+    var doubleCoinsTimer = 0f
+
     private var currentAirTime = 0f
     private var airAngleAccumulator = 0f
     private var wasAirborne = false
@@ -137,7 +178,9 @@ class PhysicsEngine(
     val coins = mutableListOf<CoinSpawn>()
     val fuels = mutableListOf<FuelSpawn>()
     val crates = mutableListOf<CrateSpawn>()
+    val powerUps = mutableListOf<PowerUpSpawn>()
     val particles = mutableListOf<Particle>()
+    val debris = mutableListOf<DebrisPiece>()
     val popups = mutableListOf<FloatingPopup>()
     val tireTracks = mutableListOf<TireTrackMark>()
     private var lastTrackRearX = Float.NEGATIVE_INFINITY
@@ -147,6 +190,7 @@ class PhysicsEngine(
     private var nextCoinId = 1
     private var nextFuelId = 1
     private var nextCrateId = 1
+    private var nextPowerUpId = 1
     private var nextFuelTargetX = 88f
     private var smokeCooldown = 0f
     private var boostPadTimer = 0f
@@ -193,18 +237,26 @@ class PhysicsEngine(
                 toX = targetAhead + 80f,
                 nextCrateIdStart = nextCrateId
             )
+            val newPowerUps = terrain.generatePowerUpsChunk(
+                fromX = generatedUntilX,
+                toX = targetAhead + 80f,
+                nextPowerUpIdStart = nextPowerUpId
+            )
             coins.addAll(newCoins)
             fuels.addAll(newFuels)
             crates.addAll(newCrates)
+            powerUps.addAll(newPowerUps)
             nextCoinId += newCoins.size
             nextFuelId += newFuels.size
             nextCrateId += newCrates.size
+            nextPowerUpId += newPowerUps.size
             nextFuelTargetX = updatedFuelTarget
             generatedUntilX = targetAhead + 80f
         }
         if (coins.size > 160) coins.removeAll { it.x < x - 45f }
         if (fuels.size > 20) fuels.removeAll { it.x < x - 45f }
         if (crates.size > 30) crates.removeAll { it.x < x - 45f }
+        if (powerUps.size > 20) powerUps.removeAll { it.x < x - 45f }
     }
 
     /**
@@ -288,6 +340,13 @@ class PhysicsEngine(
         if (boostPadTimer > 0f) boostPadTimer = (boostPadTimer - dt).coerceAtLeast(0f)
         if (boostPadCooldown > 0f) boostPadCooldown = (boostPadCooldown - dt).coerceAtLeast(0f)
         if (landingShake > 0f) landingShake = (landingShake - dt * 2.8f).coerceAtLeast(0f)
+        if (magnetTimer > 0f) magnetTimer = (magnetTimer - dt).coerceAtLeast(0f)
+        if (shieldTimer > 0f) shieldTimer = (shieldTimer - dt).coerceAtLeast(0f)
+        if (doubleCoinsTimer > 0f) doubleCoinsTimer = (doubleCoinsTimer - dt).coerceAtLeast(0f)
+        if (comboTimer > 0f) {
+            comboTimer = (comboTimer - dt).coerceAtLeast(0f)
+            if (comboTimer <= 0f) comboMultiplier = 1
+        }
 
         val rearTerrainRaw = terrain.sampleAt(rearNomX)
         val frontTerrainRaw = terrain.sampleAt(frontNomX)
@@ -326,6 +385,7 @@ class PhysicsEngine(
         if (activeZone == SurfaceZoneType.BOOST_PAD && boostPadCooldown <= 0f) {
             boostPadTimer = 1.05f
             boostPadCooldown = 1.8f
+            boostsHitCount++
             spawnBurst(x, y - 0.1f, Color(0xFF00E5FF), 10)
             popups.add(FloatingPopup(x, y + 1.2f, "BOOST PAD!", Color(0xFF00E5FF), 1.0f))
         }
@@ -396,6 +456,14 @@ class PhysicsEngine(
         }
 
         val airborne = !rearGrounded && !frontGrounded
+        // Ground-tethered jump glide / rotor cushion for wheeled planes & helicopters:
+        // Never exceeds 34% of gravity and fades to zero above maxLiftAltitudeMeters so vehicles stay ground-bound.
+        if (airborne && chassisType.airLiftMaxRatio > 0f && (effectiveGas || effectiveNitro) && vx > 1.5f) {
+            val altitudeAboveGround = (y - terrain.heightAt(x)).coerceAtLeast(0f)
+            val altFade = (1f - altitudeAboveGround / chassisType.maxLiftAltitudeMeters.coerceAtLeast(0.5f)).coerceIn(0f, 1f)
+            val speedFactor = (abs(vx) / 22f).coerceIn(0.25f, 1f)
+            totalFy += trackType.gravity * mass * chassisType.airLiftMaxRatio * altFade * speedFactor
+        }
         if (airborne) {
             val airControlTorque = 6.8f * mass * wheelType.airAgilityMultiplier * aeroModule.airControlBoost
             if (effectiveGas) {
@@ -410,19 +478,25 @@ class PhysicsEngine(
                 val isBackflip = airAngleAccumulator > 0f
                 airAngleAccumulator = 0f
                 flipsCount++
-                val flipBonus = 500L
-                coinsCollected += flipBonus
-                popups.add(
-                    FloatingPopup(
-                        x = x,
-                        y = y + 1.5f,
-                        text = if (isBackflip) "BACKFLIP +$flipBonus" else "FRONTFLIP +$flipBonus",
-                        color = Color(0xFFFFC82C),
-                        life = 1.35f
-                    )
+                triggerStunt(
+                    baseCoins = 500L,
+                    label = if (isBackflip) "BACKFLIP" else "FRONTFLIP",
+                    color = Color(0xFFFFC82C),
+                    popupY = y + 1.5f
                 )
             }
+            wheeliePulseTimer = 0f
         } else {
+            if (rearGrounded && !frontGrounded && vx > 3.5f) {
+                wheelieSecondsTotal += dt
+                wheeliePulseTimer += dt
+                if (wheeliePulseTimer >= 0.85f) {
+                    wheeliePulseTimer = 0f
+                    triggerStunt(85L, "WHEELIE", Color(0xFF1FE074), y + 1.3f)
+                }
+            } else {
+                wheeliePulseTimer = 0f
+            }
             if (effectiveGas && rearGrounded && !frontGrounded && !driveMode.isAllWheelDrive) {
                 totalTorque += 1.05f * mass
             }
@@ -437,18 +511,9 @@ class PhysicsEngine(
                 }
             }
             if (wasAirborne && currentAirTime >= 0.72f) {
-                val airBonus = ((currentAirTime - 0.4f) * 180f).toLong().coerceAtLeast(50L)
-                airTimeBonusTotal += airBonus
-                coinsCollected += airBonus
-                popups.add(
-                    FloatingPopup(
-                        x = x,
-                        y = y + 1.3f,
-                        text = "BIG AIR +$airBonus",
-                        color = Color(0xFF00E5FF),
-                        life = 1.25f
-                    )
-                )
+                val baseAir = ((currentAirTime - 0.4f) * 180f).toLong().coerceAtLeast(50L)
+                airTimeBonusTotal += baseAir * comboMultiplier * (if (doubleCoinsTimer > 0f) 2L else 1L)
+                triggerStunt(baseAir, "BIG AIR", Color(0xFF00E5FF), y + 1.3f)
             }
             currentAirTime = 0f
             airAngleAccumulator = 0f
@@ -519,17 +584,29 @@ class PhysicsEngine(
             }
         }
 
-        val pickupRadiusSq = 1.48f * 1.48f
+        val coinMult = if (doubleCoinsTimer > 0f) 2L else 1L
+        val pickupRadiusSq = 1.52f * 1.52f
+        val magnetRadiusSq = 9.5f * 9.5f
         for (coin in coins) {
             if (!coin.collected) {
-                val dx = coin.x - x
-                val dy = coin.y - y
-                if (dx * dx + dy * dy <= pickupRadiusSq) {
+                val dx = x - coin.x
+                val dy = y - coin.y
+                val distSq = dx * dx + dy * dy
+                if (magnetTimer > 0f && distSq in pickupRadiusSq..magnetRadiusSq) {
+                    val dist = sqrt(distSq).coerceAtLeast(0.1f)
+                    val pull = (22f * dt).coerceAtMost(dist)
+                    coin.x += (dx / dist) * pull
+                    coin.y += (dy / dist) * pull
+                }
+                val ndx = coin.x - x
+                val ndy = coin.y - y
+                if (ndx * ndx + ndy * ndy <= pickupRadiusSq) {
                     coin.collected = true
-                    coinsCollected += coin.value
+                    val earned = coin.value * coinMult
+                    coinsCollected += earned
                     spawnBurst(coin.x, coin.y, Color(0xFFFFC82C), 8)
-                    if (coin.value >= 100L) {
-                        popups.add(FloatingPopup(coin.x, coin.y + 0.6f, "+${coin.value}", Color(0xFFFFC82C), 0.9f))
+                    if (earned >= 100L) {
+                        popups.add(FloatingPopup(coin.x, coin.y + 0.6f, "+$earned", Color(0xFFFFC82C), 0.9f))
                     }
                 }
             }
@@ -546,37 +623,80 @@ class PhysicsEngine(
                 }
             }
         }
+        for (powerUp in powerUps) {
+            if (!powerUp.collected) {
+                val dx = powerUp.x - x
+                val dy = powerUp.y - y
+                if (dx * dx + dy * dy <= (1.75f * 1.75f)) {
+                    powerUp.collected = true
+                    boostsHitCount++
+                    when (powerUp.type) {
+                        PowerUpType.MAGNET -> {
+                            magnetTimer = powerUp.type.durationSeconds
+                            spawnBurst(powerUp.x, powerUp.y, Color(0xFFFFC82C), 14)
+                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "COIN MAGNET!", Color(0xFFFFC82C), 1.3f))
+                        }
+                        PowerUpType.SHIELD -> {
+                            shieldTimer = powerUp.type.durationSeconds
+                            spawnBurst(powerUp.x, powerUp.y, Color(0xFF00E5FF), 14)
+                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "FLIP SHIELD!", Color(0xFF00E5FF), 1.3f))
+                        }
+                        PowerUpType.DOUBLE_COINS -> {
+                            doubleCoinsTimer = powerUp.type.durationSeconds
+                            spawnBurst(powerUp.x, powerUp.y, Color(0xFF1FE074), 14)
+                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "2X COINS!", Color(0xFF1FE074), 1.3f))
+                        }
+                    }
+                }
+            }
+        }
+        val crateHitHalfX = (chassisType.chassisWidth * 0.52f).coerceAtLeast(1.38f)
+        val crateHitHalfY = (chassisType.chassisHeight * 0.92f).coerceAtLeast(1.18f)
         for (crate in crates) {
             if (!crate.smashed) {
                 val dx = crate.x - x
                 val dy = crate.y - y
-                if (abs(dx) < 1.38f && abs(dy) < 1.18f) {
+                if (abs(dx) < crateHitHalfX && abs(dy) < crateHitHalfY) {
                     crate.smashed = true
+                    cratesSmashedCount++
                     vx *= 0.93f
                     landingShake = max(landingShake, 0.28f)
                     if (crate.isNitroBarrel) {
+                        boostsHitCount++
                         nitroCharge = (nitroCharge + 0.35f).coerceAtMost(1f)
-                        coinsCollected += 100L
                         spawnBurst(crate.x, crate.y, Color(0xFF00E5FF), 14)
-                        popups.add(FloatingPopup(crate.x, crate.y + 0.8f, "NITRO BARREL +100", Color(0xFF00E5FF), 1.15f))
+                        spawnCrateDebris(crate.x, crate.y, isNitroBarrel = true)
+                        triggerStunt(100L, "NITRO BARREL", Color(0xFF00E5FF), crate.y + 0.8f)
                     } else {
-                        coinsCollected += 50L
                         spawnBurst(crate.x, crate.y, Color(0xFFD97706), 12)
-                        popups.add(FloatingPopup(crate.x, crate.y + 0.8f, "SMASH +50", Color(0xFFFFC82C), 1.05f))
+                        spawnCrateDebris(crate.x, crate.y, isNitroBarrel = false)
+                        triggerStunt(50L, "SMASH", Color(0xFFFFC82C), crate.y + 0.8f)
                     }
                 }
             }
         }
 
-        // Driver helmet / Roll Shield crash detection
-        val headLocalX = -0.12f
-        val headLocalY = chassisType.chassisHeight * 0.86f
+        // Driver helmet / Flip Shield / Roll Shield crash detection
+        val headLocalX = if (chassisType == ChassisType.BUS) 0f else -0.12f
+        val headLocalY = if (chassisType == ChassisType.BUS) {
+            chassisType.chassisHeight * 0.92f
+        } else {
+            chassisType.chassisHeight * 0.86f
+        }
         val headWorldX = x + headLocalX * cosA - headLocalY * sinA
         val headWorldY = y + headLocalX * sinA + headLocalY * cosA
         val headGroundY = terrain.heightAt(headWorldX)
         val tiltThreshold = if (aeroModule.rollProtection) -0.45f else 0.25f
         if (headWorldY - 0.18f <= headGroundY && cosA < tiltThreshold) {
-            if (aeroModule.rollProtection && abs(vy) < 3.6f && cosA > -0.78f) {
+            if (shieldTimer > 0f) {
+                shieldTimer = 0f
+                y = max(y, headGroundY + 0.95f)
+                vy = 5.4f
+                angularVel = if (sinA > 0f) -5.5f else 5.5f
+                landingShake = 0.45f
+                spawnBurst(headWorldX, headWorldY, Color(0xFF00E5FF), 18)
+                popups.add(FloatingPopup(x, y + 1.4f, "SHIELD SAVED!", Color(0xFF00E5FF), 1.4f))
+            } else if (aeroModule.rollProtection && abs(vy) < 3.6f && cosA > -0.78f) {
                 // Roll cage bounces the vehicle upright slightly
                 vy = 2.6f
                 angularVel = if (sinA > 0f) -3.4f else 3.4f
@@ -666,6 +786,54 @@ class PhysicsEngine(
         camZoom += (targetZoom - camZoom) * (1f - kotlin.math.exp(-3.0f * dt))
     }
 
+    private fun triggerStunt(baseCoins: Long, label: String, color: Color, popupY: Float) {
+        comboMultiplier = if (comboTimer > 0f) (comboMultiplier + 1).coerceAtMost(5) else 1
+        comboTimer = 4.2f
+        if (comboMultiplier > maxComboReached) maxComboReached = comboMultiplier
+        val doubleMult = if (doubleCoinsTimer > 0f) 2L else 1L
+        val bonus = baseCoins * comboMultiplier * doubleMult
+        coinsCollected += bonus
+        val suffix = buildString {
+            if (comboMultiplier > 1) append(" x$comboMultiplier")
+            if (doubleMult > 1L) append(" (2X)")
+        }
+        popups.add(FloatingPopup(x, popupY, "$label +$bonus$suffix", color, 1.3f))
+    }
+
+    private fun spawnCrateDebris(bx: Float, by: Float, isNitroBarrel: Boolean) {
+        val primary = if (isNitroBarrel) Color(0xFF0F172A) else Color(0xFFB45309)
+        val secondary = if (isNitroBarrel) Color(0xFF00E5FF) else Color(0xFF78350F)
+        repeat(8) { i ->
+            val dir = if (i % 2 == 0) 1f else -1f
+            val spdX = vx * 0.45f + dir * (2.5f + (i % 4) * 1.4f)
+            val spdY = 3.2f + (i % 3) * 1.8f
+            val spdZ = ((i % 5) - 2) * 1.45f
+            debris.add(
+                DebrisPiece(
+                    x = bx + ((i % 3) - 1) * 0.22f,
+                    y = by + (i % 2) * 0.25f,
+                    z = ((i % 3) - 1) * 0.18f,
+                    vx = spdX,
+                    vy = spdY,
+                    vz = spdZ,
+                    rotX = i * 35f,
+                    rotY = i * 50f,
+                    rxVel = 240f + i * 55f,
+                    ryVel = 190f + i * 45f,
+                    sx = if (isNitroBarrel) 0.26f else 0.42f,
+                    sy = if (isNitroBarrel) 0.22f else 0.14f,
+                    sz = if (isNitroBarrel) 0.26f else 0.22f,
+                    color = if (i % 3 == 0) secondary else primary,
+                    life = 1.45f,
+                    maxLife = 1.45f
+                )
+            )
+        }
+        if (debris.size > 48) {
+            debris.subList(0, debris.size - 48).clear()
+        }
+    }
+
     private fun spawnBurst(bx: Float, by: Float, color: Color, count: Int) {
         repeat(count) { i ->
             val a = (i.toFloat() / count.toFloat()) * 2f * PI.toFloat()
@@ -698,6 +866,28 @@ class PhysicsEngine(
                 p.vy -= trackType.gravity * 0.45f * dt
             }
         }
+        val dIter = debris.iterator()
+        while (dIter.hasNext()) {
+            val d = dIter.next()
+            d.life -= dt
+            if (d.life <= 0f) {
+                dIter.remove()
+            } else {
+                d.x += d.vx * dt
+                d.y += d.vy * dt
+                d.z += d.vz * dt
+                d.vy -= trackType.gravity * dt
+                d.rotX += d.rxVel * dt
+                d.rotY += d.ryVel * dt
+                val floorY = terrain.heightAt(d.x) + d.sy * 0.5f
+                if (d.y < floorY) {
+                    d.y = floorY
+                    d.vy = abs(d.vy) * 0.42f
+                    d.vx *= 0.72f
+                    d.vz *= 0.72f
+                }
+            }
+        }
         val popIter = popups.iterator()
         while (popIter.hasNext()) {
             val pop = popIter.next()
@@ -718,7 +908,6 @@ class PhysicsEngine(
 
     fun computeDayNightState(): Triple<Float, Float, String> {
         if (trackType == TrackType.MOON) {
-            // Lunar eclipse cycle every 2400m
             val cycle = ((x.coerceAtLeast(0f) % 2400f) / 2400f)
             val eclipse = if (cycle in 0.55f..0.85f) {
                 sin(((cycle - 0.55f) / 0.30f) * PI.toFloat()).coerceIn(0f, 1f)
@@ -726,7 +915,6 @@ class PhysicsEngine(
             return Triple(eclipse * 0.85f, 0f, if (eclipse > 0.35f) "ECLIPSE" else "ORBIT")
         }
         val cycle = ((x.coerceAtLeast(0f) % 2400f) / 2400f)
-        // 0.00..0.38: Day, 0.38..0.55: Sunset, 0.55..0.86: Night, 0.86..1.00: Dawn
         val nightFactor = when {
             cycle < 0.38f -> 0f
             cycle < 0.55f -> ((cycle - 0.38f) / 0.17f).coerceIn(0f, 1f)
@@ -769,6 +957,15 @@ class PhysicsEngine(
             stuntAlert = popups.lastOrNull()?.text,
             surfaceAlert = currentSurfaceZone.label.takeIf { it.isNotEmpty() },
             timeOfDayLabel = todLabel,
+            comboMultiplier = comboMultiplier,
+            comboFraction = (comboTimer / 4.2f).coerceIn(0f, 1f),
+            magnetSeconds = if (magnetTimer > 0f) kotlin.math.ceil(magnetTimer).toInt() else 0,
+            shieldSeconds = if (shieldTimer > 0f) kotlin.math.ceil(shieldTimer).toInt() else 0,
+            doubleCoinsSeconds = if (doubleCoinsTimer > 0f) kotlin.math.ceil(doubleCoinsTimer).toInt() else 0,
+            cratesSmashed = cratesSmashedCount,
+            wheelieSeconds = wheelieSecondsTotal.toInt(),
+            boostsHit = boostsHitCount,
+            maxCombo = maxComboReached,
             endReason = endReason
         )
     }

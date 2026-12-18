@@ -71,15 +71,11 @@ fun HillRushLocalApp() {
                 build = build,
                 trackType = track,
                 bestDistance = snap.profile.bestDistanceFor(track),
-                onRaceFinished = { distanceMeters, coinsEarned, airTimeBonus, flipsCount, endReason ->
+                onRaceFinished = { summary ->
                     garageViewModel.saveRaceRun(
                         build = build,
                         track = track,
-                        distanceMeters = distanceMeters,
-                        coinsEarned = coinsEarned,
-                        airTimeBonus = airTimeBonus,
-                        flipsCount = flipsCount,
-                        endReason = endReason
+                        summary = summary
                     )
                 },
                 onExitToGarage = {
