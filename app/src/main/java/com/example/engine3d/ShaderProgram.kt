@@ -23,6 +23,9 @@ class ShaderProgram {
     val uMatMode: Int
     val uNightFactor: Int
     val uSpeedFactor: Int
+    val uDirtFactor: Int
+    val uDirtColor: Int
+    val uSwayAmp: Int
 
     init {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
@@ -58,6 +61,9 @@ class ShaderProgram {
         uMatMode = GLES20.glGetUniformLocation(programId, "uMatMode")
         uNightFactor = GLES20.glGetUniformLocation(programId, "uNightFactor")
         uSpeedFactor = GLES20.glGetUniformLocation(programId, "uSpeedFactor")
+        uDirtFactor = GLES20.glGetUniformLocation(programId, "uDirtFactor")
+        uDirtColor = GLES20.glGetUniformLocation(programId, "uDirtColor")
+        uSwayAmp = GLES20.glGetUniformLocation(programId, "uSwayAmp")
     }
 
     fun use(timeSec: Float = 0f, nightFactor: Float = 0f, speedFactor: Float = 0f) {
@@ -67,6 +73,9 @@ class ShaderProgram {
         GLES20.glUniform1f(uMatMode, MAT_TERRAIN)
         GLES20.glUniform1f(uNightFactor, nightFactor)
         GLES20.glUniform1f(uSpeedFactor, speedFactor)
+        GLES20.glUniform1f(uDirtFactor, 0f)
+        GLES20.glUniform3f(uDirtColor, 0.36f, 0.25f, 0.16f)
+        GLES20.glUniform1f(uSwayAmp, 0f)
     }
 
     fun setMaterialMode(mode: Float) {
@@ -95,6 +104,8 @@ class ShaderProgram {
         private const val VERTEX_SHADER = """
             uniform mat4 uMvpMatrix;
             uniform mat4 uModelMatrix;
+            uniform float uTimeSec;
+            uniform float uSwayAmp;
 
             attribute vec3 aPosition;
             attribute vec3 aNormal;
@@ -108,13 +119,20 @@ class ShaderProgram {
             varying float vEmissive;
 
             void main() {
-                vec4 worldPos = uModelMatrix * vec4(aPosition, 1.0);
+                vec3 pos = aPosition;
+                if (uSwayAmp > 0.001) {
+                    float gust = sin(uTimeSec * 2.1 + pos.x * 0.42 + pos.z * 0.65) +
+                                 cos(uTimeSec * 3.7 + pos.x * 1.1) * 0.35;
+                    pos.x += gust * uSwayAmp;
+                    pos.z += gust * uSwayAmp * 0.35;
+                }
+                vec4 worldPos = uModelMatrix * vec4(pos, 1.0);
                 vWorldPos = worldPos.xyz;
-                vLocalPos = aPosition;
+                vLocalPos = pos;
                 vNormal = normalize((uModelMatrix * vec4(aNormal, 0.0)).xyz);
                 vColor = aColor;
                 vEmissive = aEmissive;
-                gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
+                gl_Position = uMvpMatrix * vec4(pos, 1.0);
             }
         """
 
@@ -132,6 +150,8 @@ class ShaderProgram {
             uniform float uMatMode;
             uniform float uNightFactor;
             uniform float uSpeedFactor;
+            uniform float uDirtFactor;
+            uniform vec3 uDirtColor;
 
             varying vec3 vWorldPos;
             varying vec3 vLocalPos;
@@ -223,24 +243,36 @@ class ShaderProgram {
                     specStrength = mix(0.14, 0.24, roadMask);
                     fresnelBoost = mix(0.14, 0.20, roadMask);
                 } else if (uMatMode > 0.5 && uMatMode < 1.5) {
-                    // Mode 1: Automotive Metallic Clearcoat & Curved Specular Sheen
+                    // Mode 1: Automotive Metallic Clearcoat, Specular Sheen & Procedural Mud/Dust Splatters
                     float microMetal = (valueNoise(vLocalPos.xy * 24.0 + vLocalPos.z * 15.0) - 0.5) * 0.04;
                     baseColor = clamp(baseColor + microMetal, 0.0, 1.0);
-                    specPower = 110.0;
-                    specStrength = 0.82;
-                    fresnelBoost = 0.55;
+                    float dirtNoise = valueNoise(vLocalPos.xy * 7.5 + vLocalPos.z * 6.0);
+                    float lowMask = smoothstep(0.42, -0.18, vLocalPos.y);
+                    float splatter = smoothstep(0.42, 0.78, dirtNoise + lowMask * 0.42) * clamp(uDirtFactor, 0.0, 0.85);
+                    baseColor = mix(baseColor, uDirtColor, splatter);
+                    specPower = mix(110.0, 26.0, splatter);
+                    specStrength = mix(0.82, 0.18, splatter);
+                    fresnelBoost = mix(0.55, 0.12, splatter);
                 } else if (uMatMode > 1.5 && uMatMode < 2.5) {
-                    // Mode 2: Animated Water Ripples with Sky Fresnel / Molten Magma
+                    // Mode 2: Animated Water Ripples, Shoreline Surf Foam & Road Puddle Sheen
                     float w1 = sin(vWorldPos.x * 1.9 + uTimeSec * 2.6 + vWorldPos.z * 1.4);
                     float w2 = cos(vWorldPos.z * 2.7 - uTimeSec * 2.2 + vWorldPos.x * 1.1);
                     float w3 = sin((vWorldPos.x - vWorldPos.z) * 3.4 + uTimeSec * 1.8);
                     float wave = (w1 + w2 + w3 * 0.5) * 0.4;
                     baseColor = clamp(baseColor * (1.0 + wave * 0.24), 0.0, 1.0);
+
+                    // Shoreline surf foam lapping against foreground slope (z ~ 4.5..6.3)
+                    float shoreWave = sin(vWorldPos.x * 0.9 + uTimeSec * 2.4) * 0.28;
+                    float shoreFoamMask = smoothstep(6.2 + shoreWave, 4.95 + shoreWave, vWorldPos.z) *
+                                          smoothstep(4.2, 4.7, vWorldPos.z) * (1.0 - emissiveAmt);
+                    float foamPattern = smoothstep(0.35, 0.75, valueNoise(vWorldPos.xz * 3.8 + vec2(uTimeSec * 0.4, 0.0)));
+                    baseColor = mix(baseColor, vec3(0.92, 0.98, 1.0), shoreFoamMask * foamPattern * 0.78);
+
                     n = normalize(n + vec3(wave * 0.18, 0.0, (w2 - w3 * 0.4) * 0.16));
                     h = normalize(l + v);
                     specPower = 120.0;
-                    specStrength = 0.92;
-                    fresnelBoost = 0.72;
+                    specStrength = 0.95;
+                    fresnelBoost = 0.76;
                 }
 
                 float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);

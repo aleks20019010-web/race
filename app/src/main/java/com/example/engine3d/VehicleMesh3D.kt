@@ -53,6 +53,7 @@ class Vehicle3DModel(val build: CustomBuild) {
 
     private val chassisMesh = MeshBuffer()
     private val wheelMesh = MeshBuffer()
+    private val brakeGlowMesh = MeshBuffer()
     private val strutMesh = MeshBuffer()
     private val flameMesh = MeshBuffer()
     private val shadowMesh = MeshBuffer()
@@ -60,6 +61,8 @@ class Vehicle3DModel(val build: CustomBuild) {
     private val antennaMesh = MeshBuffer()
     private val rotorMesh = MeshBuffer()
     private val tailRotorMesh = MeshBuffer()
+    private val driverMesh = MeshBuffer()
+    private val glassMesh = MeshBuffer()
 
     val wheelTrackZ: Float = when {
         chassisType.isSingleTrack -> 0f
@@ -87,12 +90,15 @@ class Vehicle3DModel(val build: CustomBuild) {
     init {
         buildChassisMesh()
         buildWheelMesh()
+        buildBrakeGlowMesh()
         buildCoiloverStrutMesh()
         buildFlameMesh()
         buildShadowMesh()
         buildHeadlightBeams()
         buildAntennaMesh()
         buildRotorMeshes()
+        buildDriverMesh()
+        buildGlassMesh()
     }
 
     private fun buildChassisMesh() {
@@ -777,21 +783,86 @@ class Vehicle3DModel(val build: CustomBuild) {
         }
 
         val lugs = when (wheelType) {
-            WheelType.SLICK -> 0
-            WheelType.MONSTER_KNOBBY -> 14
-            else -> 12
+            WheelType.SLICK -> 10
+            WheelType.MONSTER_KNOBBY -> 18
+            else -> 16
         }
         for (i in 0 until lugs) {
             val a = (i.toFloat() / lugs) * 2f * PI.toFloat()
-            val lx = cos(a) * (r + 0.015f)
-            val ly = sin(a) * (r + 0.015f)
+            val lx = cos(a) * (r + 0.016f)
+            val ly = sin(a) * (r + 0.016f)
             if (wheelType == WheelType.ARCTIC_SPIKED) {
-                wheelMesh.addSphere(lx, ly, width * 0.24f, 0.04f, 0.04f, 0.04f, 3, 5, silverMetal)
-                wheelMesh.addSphere(lx, ly, -width * 0.24f, 0.04f, 0.04f, 0.04f, 3, 5, silverMetal)
+                wheelMesh.addSphere(lx, ly, width * 0.25f, 0.042f, 0.042f, 0.042f, 3, 5, silverMetal)
+                wheelMesh.addSphere(lx, ly, -width * 0.25f, 0.042f, 0.042f, 0.042f, 3, 5, silverMetal)
+            } else if (wheelType == WheelType.SLICK) {
+                // High-contrast radial sidewall shoulder chevrons so spinning motion reads crisply
+                wheelMesh.addRoundedBox(lx * 0.96f, ly * 0.96f, width * 0.34f, 0.055f, 0.055f, 0.06f, 0.015f, paintColor)
+                wheelMesh.addRoundedBox(lx * 0.96f, ly * 0.96f, -width * 0.34f, 0.055f, 0.055f, 0.06f, 0.015f, paintColor)
             } else {
-                val zShift = if (i % 2 == 0) width * 0.18f else -width * 0.18f
-                val lugSz = if (wheelType == WheelType.MONSTER_KNOBBY) 0.11f else 0.08f
-                wheelMesh.addRoundedBox(lx, ly, zShift, lugSz, lugSz, width * 0.44f, 0.025f, Color(0xFF0D1118))
+                val zShift = if (i % 2 == 0) width * 0.19f else -width * 0.19f
+                val lugSz = if (wheelType == WheelType.MONSTER_KNOBBY) 0.12f else 0.085f
+                wheelMesh.addRoundedBox(lx, ly, zShift, lugSz, lugSz, width * 0.44f, 0.025f, Color(0xFF0A0E14))
+            }
+        }
+    }
+
+    private fun buildBrakeGlowMesh() {
+        brakeGlowMesh.clear()
+        val r = wheelType.radiusMeters
+        val baseWidth = when (wheelType) {
+            WheelType.MONSTER_KNOBBY -> 0.54f
+            WheelType.SLICK -> 0.38f
+            else -> 0.42f
+        }
+        val width = if (chassisType.isSingleTrack) (baseWidth * 0.62f).coerceIn(0.24f, 0.30f) else baseWidth
+        brakeGlowMesh.addTorusZ(0f, 0f, width * 0.48f, r * 0.34f, 0.045f, 16, 6, Color(0xFFFF4500), emissive = 1.0f)
+        brakeGlowMesh.addTorusZ(0f, 0f, -width * 0.48f, r * 0.34f, 0.045f, 16, 6, Color(0xFFFF4500), emissive = 1.0f)
+    }
+
+    private fun buildDriverMesh() {
+        driverMesh.clear()
+        val suitCol = Color(0xFF1E293B)
+        val helmetCol = Color(0xFFF8FAFC)
+        val visorCol = Color(0xFF00E5FF)
+        // Racing torso & shoulders
+        driverMesh.addRoundedBox(0f, 0.16f, 0f, 0.24f, 0.34f, 0.34f, 0.06f, suitCol)
+        driverMesh.addRoundedBox(0.02f, 0.24f, 0f, 0.25f, 0.08f, 0.36f, 0.02f, paintColor)
+        // Arms gripping wheel/bars
+        for (side in floatArrayOf(-1f, 1f)) {
+            driverMesh.addBeam(0.02f, 0.28f, side * 0.16f, 0.24f, 0.26f, side * 0.12f, 0.055f, suitCol)
+        }
+        // Steering wheel / handlebar grip
+        driverMesh.addTorusZ(0.27f, 0.26f, 0f, 0.11f, 0.025f, 12, 6, carbonBlack)
+        // Racing helmet + aerodynamic visor
+        driverMesh.addSphere(0.01f, 0.48f, 0f, 0.15f, 0.16f, 0.14f, 6, 10, helmetCol)
+        driverMesh.addRoundedBox(0.09f, 0.48f, 0f, 0.11f, 0.08f, 0.22f, 0.03f, visorCol, emissive = 0.65f)
+        driverMesh.addRoundedBox(-0.04f, 0.56f, 0f, 0.14f, 0.04f, 0.10f, 0.015f, paintColor)
+    }
+
+    private fun buildGlassMesh() {
+        glassMesh.clear()
+        val w = chassisType.chassisWidth
+        val h = chassisType.chassisHeight
+        val tint = Color(0xFF38BDF8)
+        when (chassisType) {
+            ChassisType.BUGGY -> {
+                glassMesh.addRoundedBox(w * 0.24f, h * 0.54f, 0f, 0.08f, h * 0.34f, bodyDepth * 0.72f, 0.02f, tint, emissive = 0.25f)
+            }
+            ChassisType.MOTO, ChassisType.QUAD -> {
+                glassMesh.addRoundedBox(w * 0.30f, h * 0.56f, 0f, 0.12f, 0.18f, 0.28f, 0.02f, tint, emissive = 0.30f)
+            }
+            ChassisType.PLANE -> {
+                glassMesh.addSphere(w * 0.02f, h * 0.52f, 0f, 0.52f, 0.28f, 0.34f, 5, 10, tint, emissive = 0.28f)
+            }
+            ChassisType.HELI -> {
+                glassMesh.addSphere(w * 0.22f, h * 0.44f, 0f, 0.66f, 0.44f, 0.48f, 6, 12, tint, emissive = 0.30f)
+            }
+            ChassisType.BUS -> {
+                glassMesh.addRoundedBox(w * 0.44f, h * 0.56f, 0f, 0.14f, h * 0.34f, bodyDepth * 0.84f, 0.04f, tint, emissive = 0.25f)
+            }
+            else -> {
+                // Glossy translucent sunstrip / canopy dome on off-road & race cabs
+                glassMesh.addRoundedBox(w * 0.12f, h * 0.62f, 0f, w * 0.22f, h * 0.22f, bodyDepth * 0.74f, 0.04f, tint, emissive = 0.24f)
             }
         }
     }
@@ -921,41 +992,77 @@ class Vehicle3DModel(val build: CustomBuild) {
         timeSec: Float,
         groundYUnderVehicle: Float? = null,
         speedMs: Float = 0f,
-        headlightAlpha: Float = 0.14f
+        headlightAlpha: Float = 0.14f,
+        brakeGlow: Float = 0f,
+        dirtFactor: Float = 0f,
+        dirtColor: Color = Color(0xFF5C4033),
+        lightDirX: Float = 0.48f,
+        lightDirY: Float = 0.86f
     ) {
         val angleDeg = angleRad * (180f / PI.toFloat())
         val wheelDeg = -wheelRotationRad * (180f / PI.toFloat())
 
-        // 0. Soft Radial Ground Contact Shadow (MAT_SHADOW)
+        // 0. Directional Projected Ground Shadow + Soft Contact Shadow (MAT_SHADOW)
         if (groundYUnderVehicle != null) {
             val heightAbove = (chassisY - groundYUnderVehicle).coerceIn(0.2f, 5.5f)
-            val shadowAlpha = (0.58f - heightAbove * 0.085f).coerceIn(0.12f, 0.54f)
+            val shadowAlpha = (0.60f - heightAbove * 0.085f).coerceIn(0.12f, 0.56f)
+            val sunRatioX = -(lightDirX / lightDirY.coerceAtLeast(0.35f)).coerceIn(-0.85f, 0.85f)
+            val dirOffsetX = sunRatioX * (heightAbove * 0.52f)
+            val dirOffsetZ = -0.22f * (heightAbove * 0.45f)
+
             shader.setMaterialMode(ShaderProgram.MAT_SHADOW)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glDepthMask(false)
             GLES20.glUniform1f(shader.uAlpha, shadowAlpha)
             Matrix.setIdentityM(matrix.model, 0)
-            Matrix.translateM(matrix.model, 0, chassisX, groundYUnderVehicle + 0.03f, 0f)
+            Matrix.translateM(matrix.model, 0, chassisX + dirOffsetX, groundYUnderVehicle + 0.03f, dirOffsetZ)
             val slopeDeg = atan2(frontWheelY - rearWheelY, (frontWheelX - rearWheelX).coerceAtLeast(0.4f)) * (180f / PI.toFloat())
             Matrix.rotateM(matrix.model, 0, slopeDeg, 0f, 0f, 1f)
+            val stretchX = (1.0f + abs(sunRatioX) * 0.16f).coerceAtMost(1.22f)
+            Matrix.scaleM(matrix.model, 0, stretchX, 1f, 1f)
             uploadAndDraw(shader, matrix, shadowMesh)
             GLES20.glDepthMask(true)
             GLES20.glUniform1f(shader.uAlpha, 1.0f)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
 
-        // 1. Sculpted 3D Chassis, Wheels, Struts & Flexing Antenna with Clearcoat Shader
+        // 1. Sculpted 3D Chassis, Animated Driver, Wheels, Brake Discs & Antenna with Clearcoat + Dirt Shader
         shader.setMaterialMode(ShaderProgram.MAT_VEHICLE)
+        GLES20.glUniform1f(shader.uDirtFactor, dirtFactor.coerceIn(0f, 1f))
+        GLES20.glUniform3f(shader.uDirtColor, dirtColor.red, dirtColor.green, dirtColor.blue)
 
         Matrix.setIdentityM(matrix.model, 0)
         Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
         Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
         uploadAndDraw(shader, matrix, chassisMesh)
 
-        // Spinning propellers / helicopter rotors
+        // 1a. Animated Racing Driver (leans dynamically with speed & impacts)
         val halfW = chassisType.chassisWidth * 0.5f
         val h = chassisType.chassisHeight
+        val driverSeatX = when (chassisType) {
+            ChassisType.BUGGY -> -wOffsetSeat(0.06f)
+            ChassisType.MOTO, ChassisType.QUAD -> -wOffsetSeat(0.08f)
+            ChassisType.BUS -> halfW * 0.62f
+            ChassisType.PLANE -> -wOffsetSeat(0.04f)
+            ChassisType.HELI -> halfW * 0.12f
+            else -> -wOffsetSeat(0.02f)
+        }
+        val driverSeatY = when (chassisType) {
+            ChassisType.MOTO -> h * 0.36f
+            ChassisType.QUAD -> h * 0.44f
+            ChassisType.BUS -> h * 0.24f
+            else -> h * 0.26f
+        }
+        val driverLeanDeg = (-speedMs * 0.55f).coerceIn(-14f, 14f) + sin(timeSec * 9f) * 1.8f
+        Matrix.setIdentityM(matrix.model, 0)
+        Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+        Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+        Matrix.translateM(matrix.model, 0, driverSeatX, driverSeatY, 0f)
+        Matrix.rotateM(matrix.model, 0, driverLeanDeg, 0f, 0f, 1f)
+        uploadAndDraw(shader, matrix, driverMesh)
+
+        // Spinning propellers / helicopter rotors
         val rotorSpeedScale = 1f + (abs(speedMs) * 0.12f)
         when (chassisType) {
             ChassisType.PLANE -> {
@@ -1011,11 +1118,29 @@ class Vehicle3DModel(val build: CustomBuild) {
             uploadAndDraw(shader, matrix, flameMesh)
         }
 
-        // 3. 3D Wheels (single-track for Moto, 4-wheel for others)
+        // 3. 3D Wheels + Glowing Brake Disc Rotors when Braking
         val wheelZOffsets = if (chassisType.isSingleTrack) floatArrayOf(0f) else floatArrayOf(-wheelTrackZ, wheelTrackZ)
         for (zSide in wheelZOffsets) {
             drawWheelAt(shader, matrix, rearWheelX, rearWheelY, zSide, wheelDeg)
             drawWheelAt(shader, matrix, frontWheelX, frontWheelY, zSide, wheelDeg)
+        }
+        if (brakeGlow > 0.05f) {
+            shader.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUniform1f(shader.uAlpha, (brakeGlow * 0.92f).coerceIn(0f, 1f))
+            for (zSide in wheelZOffsets) {
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, rearWheelX, rearWheelY, zSide)
+                uploadAndDraw(shader, matrix, brakeGlowMesh)
+
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, frontWheelX, frontWheelY, zSide)
+                uploadAndDraw(shader, matrix, brakeGlowMesh)
+            }
+            GLES20.glUniform1f(shader.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            shader.setMaterialMode(ShaderProgram.MAT_VEHICLE)
         }
 
         // 4. Coilover Shock Struts
@@ -1034,6 +1159,20 @@ class Vehicle3DModel(val build: CustomBuild) {
             drawStrutBetween(shader, matrix, frontWheelX, frontWheelY, zSide, frontAX, frontAY)
         }
 
+        // 4b. Translucent Specular Glass Canopy / Windshield Overlay
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform1f(shader.uAlpha, 0.46f)
+        GLES20.glUniform1f(shader.uDirtFactor, 0f)
+        Matrix.setIdentityM(matrix.model, 0)
+        Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+        Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+        uploadAndDraw(shader, matrix, glassMesh)
+        GLES20.glDepthMask(true)
+        GLES20.glUniform1f(shader.uAlpha, 1.0f)
+        GLES20.glDisable(GLES20.GL_BLEND)
+
         // 5. Volumetric 3D Headlight Beams
         if (headlightAlpha > 0.01f) {
             shader.setMaterialMode(ShaderProgram.MAT_EFFECT)
@@ -1050,8 +1189,11 @@ class Vehicle3DModel(val build: CustomBuild) {
             GLES20.glDisable(GLES20.GL_BLEND)
         }
 
+        GLES20.glUniform1f(shader.uDirtFactor, 0f)
         shader.setMaterialMode(ShaderProgram.MAT_TERRAIN)
     }
+
+    private fun wOffsetSeat(fraction: Float): Float = chassisType.chassisWidth * fraction
 
     private fun drawWheelAt(
         shader: ShaderProgram,

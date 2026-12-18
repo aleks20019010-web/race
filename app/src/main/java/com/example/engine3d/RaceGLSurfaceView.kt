@@ -120,11 +120,15 @@ internal class RaceGLRenderer(
     private val engine = PhysicsEngine(build, trackType)
     private val matrix = MatrixStack()
     private var shader: ShaderProgram? = null
+    private var postProcess: PostProcessPipeline? = null
     private var vehicleModel: Vehicle3DModel? = null
 
     private val skyMesh = MeshBuffer()
+    private val cloudMesh = MeshBuffer()
+    private val birdMesh = MeshBuffer()
     private val mountainMesh = MeshBuffer()
     private val trackMesh = MeshBuffer()
+    private val foliageMesh = MeshBuffer()
     private val worldShadowMesh = MeshBuffer()
     private val liquidMesh = MeshBuffer()
     private val animatedAnchors = mutableListOf<AnimatedPropAnchor>()
@@ -170,9 +174,12 @@ internal class RaceGLRenderer(
         GLES20.glDisable(GLES20.GL_CULL_FACE)
 
         shader = ShaderProgram()
+        postProcess = PostProcessPipeline()
         vehicleModel = Vehicle3DModel(build)
 
         WorldMesh3D.buildSkyBackdrop(skyMesh, trackType, 0f, 0f)
+        WorldMesh3D.buildDriftingClouds(cloudMesh, trackType, 0f, 0f)
+        WorldMesh3D.buildBirdMesh(birdMesh)
         lastSkyNight = 0f
         lastSkySunset = 0f
         WorldMesh3D.buildCoinMesh(goldCoinMesh, Color(0xFFFFC82C))
@@ -200,6 +207,7 @@ internal class RaceGLRenderer(
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
+        postProcess?.resize(width, height)
         currentAspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
         matrix.setPerspective(currentFovDeg, currentAspect, 0.4f, 180f)
     }
@@ -231,6 +239,7 @@ internal class RaceGLRenderer(
             builtTrackCenterX = engine.camX
             WorldMesh3D.buildTrackChunk(
                 mesh = trackMesh,
+                foliageMesh = foliageMesh,
                 shadowMesh = worldShadowMesh,
                 liquidMesh = liquidMesh,
                 animatedAnchors = animatedAnchors,
@@ -257,6 +266,7 @@ internal class RaceGLRenderer(
             lastSkyNight = nightFactor
             lastSkySunset = sunsetFactor
             WorldMesh3D.buildSkyBackdrop(skyMesh, trackType, nightFactor, sunsetFactor)
+            WorldMesh3D.buildDriftingClouds(cloudMesh, trackType, nightFactor, sunsetFactor)
         }
 
         val fogBase = if (trackType == TrackType.MOON) {
@@ -265,6 +275,7 @@ internal class RaceGLRenderer(
             val sunsetFog = lerp(trackType.skyBottom, Color(0xFFFB7185), sunsetFactor * 0.72f)
             lerp(sunsetFog, Color(0xFF0B1120), nightFactor * 0.92f)
         }
+        postProcess?.beginCapture()
         GLES20.glClearColor(fogBase.red, fogBase.green, fogBase.blue, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
@@ -294,13 +305,23 @@ internal class RaceGLRenderer(
 
         matrix.setLookAt(eyeX, eyeY, eyeZ, lookX, lookY, 0f)
 
-        val fogDensity = when (trackType) {
+        val weather = engine.currentWeatherState
+        val baseFogDensity = when (trackType) {
             TrackType.MOON -> 0.0038f
             TrackType.VOLCANO -> 0.0110f
             TrackType.FOREST -> 0.0098f
             else -> 0.0080f
         }
-        GLES20.glUniform3f(prog.uLightDir, 0.48f - sunsetFactor * 0.3f, 0.86f - nightFactor * 0.35f, 0.56f)
+        val fogDensity = baseFogDensity + weather.intensity * when (weather.condition) {
+            com.example.game.WeatherCondition.BLIZZARD -> 0.0068f
+            com.example.game.WeatherCondition.SANDSTORM -> 0.0062f
+            com.example.game.WeatherCondition.RAIN -> 0.0042f
+            com.example.game.WeatherCondition.EMBER_WIND -> 0.0048f
+            else -> 0.001f
+        }
+        val lightDirX = 0.48f - sunsetFactor * 0.3f
+        val lightDirY = 0.86f - nightFactor * 0.35f
+        GLES20.glUniform3f(prog.uLightDir, lightDirX, lightDirY, 0.56f)
         GLES20.glUniform3f(prog.uCameraPos, eyeX, eyeY, eyeZ)
         GLES20.glUniform3f(prog.uFogColor, fogBase.red, fogBase.green, fogBase.blue)
         GLES20.glUniform1f(prog.uFogDensity, fogDensity)
@@ -327,22 +348,53 @@ internal class RaceGLRenderer(
             }
         }
 
-        // 1. Sky Backdrop (depth mask disabled so mountains/track always draw in front cleanly)
+        // 1. Sky Backdrop & Drifting Volumetric Clouds (depth mask disabled)
         GLES20.glDepthMask(false)
         Matrix.setIdentityM(matrix.model, 0)
         Matrix.translateM(matrix.model, 0, lookX, lookY, 0f)
         uploadAndDraw(prog, skyMesh)
+
+        if (!cloudMesh.isEmpty()) {
+            val cloudDrift = (elapsedSec * 0.85f) % 90f
+            Matrix.setIdentityM(matrix.model, 0)
+            Matrix.translateM(matrix.model, 0, lookX - cloudDrift, lookY, 0f)
+            uploadAndDraw(prog, cloudMesh)
+        }
         GLES20.glDepthMask(true)
+
+        // 1b. Living Flapping Bird Flocks across the sky
+        if (nightFactor < 0.7f &&
+            (trackType == TrackType.COUNTRYSIDE || trackType == TrackType.FOREST || trackType == TrackType.CANYON)
+        ) {
+            for (i in 0 until 5) {
+                val bx = lookX - 42f + (((i * 19f - elapsedSec * (3.1f + (i % 2) * 0.65f)) % 84f) + 84f) % 84f
+                val by = lookY + 6.2f + (i % 3) * 1.9f + sin(elapsedSec * 1.5f + i) * 0.7f
+                val bz = -15f - (i % 3) * 3.5f
+                val flapScale = 0.22f + 0.88f * sin(elapsedSec * 8.5f + i * 1.35f)
+                Matrix.setIdentityM(matrix.model, 0)
+                Matrix.translateM(matrix.model, 0, bx, by, bz)
+                Matrix.rotateM(matrix.model, 0, 180f, 0f, 1f, 0f)
+                Matrix.scaleM(matrix.model, 0, 1f, flapScale, 1f)
+                uploadAndDraw(prog, birdMesh)
+            }
+        }
 
         // 2. Parallax 3D Mountain Ridges anchored cleanly to horizon altitude
         Matrix.setIdentityM(matrix.model, 0)
         Matrix.translateM(matrix.model, 0, engine.camX * 0.72f, engine.camY * 0.86f - 1.5f, 0f)
         uploadAndDraw(prog, mountainMesh)
 
-        // 3. 3D Extruded Track, Cliff Wall, Props, & 500m Checkpoints
+        // 3. 3D Extruded Track, Cliff Wall, Props, Checkpoints & Wind-Swaying Foliage
         prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
         Matrix.setIdentityM(matrix.model, 0)
         uploadAndDraw(prog, trackMesh)
+
+        if (!foliageMesh.isEmpty()) {
+            GLES20.glUniform1f(prog.uSwayAmp, 0.085f)
+            Matrix.setIdentityM(matrix.model, 0)
+            uploadAndDraw(prog, foliageMesh)
+            GLES20.glUniform1f(prog.uSwayAmp, 0f)
+        }
 
         val minVisX = engine.camX - 24f
         val maxVisX = engine.camX + 54f
@@ -512,14 +564,14 @@ internal class RaceGLRenderer(
             uploadAndDraw(prog, dMesh)
         }
 
-        // 5b. Dynamic Biome Weather Particles (snow, rain, embers, sandstorm, fireflies, stardust)
-        buildWeatherParticles(elapsedSec, nightFactor)
+        // 5b. Dynamic Biome Weather Particles driven by live weather intensity & wind
+        buildWeatherParticles(elapsedSec, nightFactor, weather)
         if (!weatherMesh.isEmpty()) {
             prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glDepthMask(false)
-            GLES20.glUniform1f(prog.uAlpha, 0.72f)
+            GLES20.glUniform1f(prog.uAlpha, (0.28f + weather.intensity * 0.56f).coerceIn(0.25f, 0.85f))
             Matrix.setIdentityM(matrix.model, 0)
             uploadAndDraw(prog, weatherMesh)
             GLES20.glDepthMask(true)
@@ -557,22 +609,36 @@ internal class RaceGLRenderer(
         val headlightIntensity = (baseHeadlight + nightFactor * 0.34f).coerceAtMost(0.58f)
         val groundH = engine.terrain.heightAt(engine.x) +
             (engine.terrain.bridgeAt(engine.x)?.let { engine.bridgeSagAt(engine.x, it) } ?: 0f)
+        val dirtCol = when (trackType) {
+            TrackType.COUNTRYSIDE -> Color(0xFF5C4033)
+            TrackType.FOREST -> Color(0xFF3E2723)
+            TrackType.CANYON -> Color(0xFFC25934)
+            TrackType.ARCTIC -> Color(0xFFE0F2FE)
+            TrackType.VOLCANO -> Color(0xFF27272A)
+            TrackType.MOON -> Color(0xFF94A3B8)
+        }
+        val sinkY = engine.mudSinkDepth
         vModel.draw(
             shader = prog,
             matrix = matrix,
             chassisX = engine.x,
-            chassisY = engine.y,
+            chassisY = engine.y - sinkY * 0.65f,
             angleRad = engine.angle,
             rearWheelX = engine.rearWheelX,
-            rearWheelY = engine.rearWheelY,
+            rearWheelY = engine.rearWheelY - sinkY,
             frontWheelX = engine.frontWheelX,
-            frontWheelY = engine.frontWheelY,
+            frontWheelY = engine.frontWheelY - sinkY,
             wheelRotationRad = engine.wheelRotation,
             isNitroActive = hudSnap.isNitroActive,
             timeSec = elapsedSec,
             groundYUnderVehicle = groundH,
             speedMs = abs(engine.vx),
-            headlightAlpha = headlightIntensity
+            headlightAlpha = headlightIntensity,
+            brakeGlow = engine.brakeGlow,
+            dirtFactor = engine.vehicleDirt,
+            dirtColor = dirtCol,
+            lightDirX = lightDirX,
+            lightDirY = lightDirY
         )
 
         // 7. Active Flip Shield / Coin Magnet 3D Aura Halo around Vehicle
@@ -598,6 +664,9 @@ internal class RaceGLRenderer(
             GLES20.glUniform1f(prog.uAlpha, 1.0f)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+
+        // 8. Screen-space Post-Processing (HDR Bloom, Speed Motion Blur, Chromatic Shift & Vignette)
+        postProcess?.endCaptureAndRender(abs(engine.vx), hudSnap.isNitroActive, nightFactor)
     }
 
     private fun buildActiveBridges(fromX: Float, toX: Float) {
@@ -635,59 +704,63 @@ internal class RaceGLRenderer(
         }
     }
 
-    private fun buildWeatherParticles(elapsedSec: Float, nightFactor: Float) {
+    private fun buildWeatherParticles(
+        elapsedSec: Float,
+        nightFactor: Float,
+        weather: com.example.game.WeatherState
+    ) {
         weatherMesh.clear()
         val spanX = 48f
         val spanY = 20f
         val originX = engine.camX - 20f
         val originY = engine.camY - 6f
+        val count = (18 + (weather.intensity * 54f).toInt()).coerceIn(18, 72)
+        val windBias = weather.windForceX
 
-        for (i in 0 until 64) {
+        for (i in 0 until count) {
             val seedX = (i * 13.7f) % spanX
             val seedY = (i * 7.3f) % spanY
             val pz = -4.2f + (i % 9) * 1.05f
 
             val (dx, dy, sx, sy, sz, pColor, emissive) = when (trackType) {
                 TrackType.ARCTIC -> {
-                    val ddx = -elapsedSec * (2.6f + (i % 3) * 0.8f) + sin(elapsedSec * 1.8f + i) * 0.9f
+                    val ddx = elapsedSec * (windBias * 1.6f - (1.8f + (i % 3) * 0.7f)) + sin(elapsedSec * 1.8f + i) * 0.9f
                     val ddy = -elapsedSec * (3.2f + (i % 4) * 0.7f)
                     val s = if (i % 3 == 0) 0.14f else 0.09f
-                    WeatherParticleSpec(ddx, ddy, s, s, s, Color(0xFFF8FAFC), 0.78f)
+                    WeatherParticleSpec(ddx, ddy, s * (1f + weather.intensity * 0.5f), s, s, Color(0xFFF8FAFC), 0.78f)
                 }
                 TrackType.FOREST -> {
-                    if (nightFactor > 0.45f || i % 4 == 0) {
-                        // Glowing forest fireflies at dusk/night + light mist
+                    if (nightFactor > 0.45f && weather.intensity < 0.55f) {
                         val ddx = sin(elapsedSec * 1.3f + i * 0.9f) * 2.1f
                         val ddy = cos(elapsedSec * 1.5f + i) * 1.4f
                         WeatherParticleSpec(ddx, ddy, 0.09f, 0.09f, 0.09f, Color(0xFFBEF264), 0.95f)
                     } else {
-                        // Brisk alpine rain streaks
-                        val ddx = -elapsedSec * 3.8f
+                        val ddx = elapsedSec * (windBias * 1.8f - 2.6f)
                         val ddy = -elapsedSec * (11.5f + (i % 3) * 1.8f)
-                        WeatherParticleSpec(ddx, ddy, 0.045f, 0.48f, 0.045f, Color(0xFFBAE6FD), 0.65f)
+                        WeatherParticleSpec(ddx, ddy, 0.045f + abs(windBias) * 0.015f, 0.50f, 0.045f, Color(0xFFBAE6FD), 0.65f)
                     }
                 }
                 TrackType.VOLCANO -> {
                     if (i % 3 == 0) {
-                        // Falling dark volcanic ash
-                        WeatherParticleSpec(-elapsedSec * 1.8f, -elapsedSec * 2.4f, 0.11f, 0.06f, 0.11f, Color(0xFF57534E), 0.15f)
+                        WeatherParticleSpec(elapsedSec * (windBias - 1.5f), -elapsedSec * 2.4f, 0.11f, 0.06f, 0.11f, Color(0xFF57534E), 0.15f)
                     } else {
-                        // Rising glowing magma embers
-                        val ddx = sin(elapsedSec * 2.4f + i) * 1.2f
+                        val ddx = elapsedSec * windBias * 0.9f + sin(elapsedSec * 2.4f + i) * 1.2f
                         val ddy = elapsedSec * (2.6f + (i % 4) * 0.7f)
                         val emberCol = if (i % 2 == 0) Color(0xFFFF6D00) else Color(0xFFFFD166)
                         WeatherParticleSpec(ddx, ddy, 0.10f, 0.10f, 0.10f, emberCol, 0.98f)
                     }
                 }
                 TrackType.CANYON -> {
-                    // Swirling desert sandstorm streaks
-                    val ddx = -elapsedSec * (7.2f + (i % 4) * 1.5f)
+                    val ddx = elapsedSec * (windBias * 2.2f - (4.5f + (i % 4) * 1.5f))
                     val ddy = sin(elapsedSec * 1.7f + i) * 0.8f
-                    WeatherParticleSpec(ddx, ddy, 0.56f, 0.055f, 0.055f, Color(0xFFFDE68A), 0.35f)
+                    WeatherParticleSpec(ddx, ddy, 0.58f, 0.055f, 0.055f, Color(0xFFFDE68A), 0.35f)
                 }
                 TrackType.COUNTRYSIDE -> {
-                    if (nightFactor > 0.38f) {
-                        // Golden fireflies at dusk & night
+                    if (weather.condition == com.example.game.WeatherCondition.RAIN) {
+                        val ddx = elapsedSec * (windBias * 1.8f - 2.2f)
+                        val ddy = -elapsedSec * (10.5f + (i % 3) * 1.6f)
+                        WeatherParticleSpec(ddx, ddy, 0.04f, 0.45f, 0.04f, Color(0xFF93C5FD), 0.62f)
+                    } else if (nightFactor > 0.38f) {
                         val ddx = sin(elapsedSec * 1.2f + i) * 2.0f
                         val ddy = cos(elapsedSec * 1.6f + i * 0.7f) * 1.2f
                         WeatherParticleSpec(ddx, ddy, 0.10f, 0.10f, 0.10f, Color(0xFFFEF08A), 0.95f)
@@ -699,7 +772,6 @@ internal class RaceGLRenderer(
                 }
                 TrackType.MOON -> {
                     if (i % 9 == 0) {
-                        // Fast micrometeor streaks
                         val ddx = -elapsedSec * 14f
                         val ddy = -elapsedSec * 5.5f
                         WeatherParticleSpec(ddx, ddy, 0.78f, 0.05f, 0.05f, Color(0xFF38BDF8), 0.95f)

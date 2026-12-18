@@ -74,6 +74,7 @@ import com.example.engine3d.CameraMode
 import com.example.engine3d.RaceEngineController
 import com.example.engine3d.RaceGLSurfaceView
 import com.example.game.RaceHudSnapshot
+import com.example.game.WeatherCondition
 import com.example.ui.theme.AsphaltBorder
 import com.example.ui.theme.AsphaltCard
 import com.example.ui.theme.AsphaltDeep
@@ -284,18 +285,19 @@ fun RaceScreen(
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
-                    val zoneAccent = when (hud.surfaceAlert) {
-                        "ICE" -> Color(0xFF7DD3FC)
-                        "MUD" -> SunsetOrange
+                    val alertText = hud.surfaceAlert.orEmpty()
+                    val zoneAccent = when {
+                        alertText.contains("ГОЛОЛЁД") || alertText.contains("ЛУЖА") || alertText.contains("СКОЛЬЗКО") -> Color(0xFF7DD3FC)
+                        alertText.contains("ГРЯЗЬ") || alertText.contains("ПЕСОК") || alertText.contains("ПЕПЕЛ") -> SunsetOrange
                         else -> TurboCyan
                     }
                     Surface(
-                        color = AsphaltDeep.copy(alpha = 0.82f),
+                        color = AsphaltDeep.copy(alpha = 0.84f),
                         shape = RoundedCornerShape(50.dp),
-                        modifier = Modifier.border(1.dp, zoneAccent, RoundedCornerShape(50.dp))
+                        modifier = Modifier.border(1.2.dp, zoneAccent, RoundedCornerShape(50.dp))
                     ) {
                         Text(
-                            text = hud.surfaceAlert.orEmpty(),
+                            text = alertText,
                             style = MaterialTheme.typography.labelLarge,
                             color = zoneAccent,
                             fontWeight = FontWeight.Bold,
@@ -762,10 +764,14 @@ private fun RaceTopHud(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val weatherSuffix = if (hud.weatherCondition != WeatherCondition.CLEAR) {
+                        " • ${hud.weatherCondition.label}"
+                    } else ""
                     Text(
-                        text = "${trackType.displayName.uppercase()} • ${hud.timeOfDayLabel}",
+                        text = "${trackType.displayName.uppercase()} • ${hud.timeOfDayLabel}$weatherSuffix",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TurboCyan
+                        color = if (hud.weatherCondition != WeatherCondition.CLEAR) TrophyGold else TurboCyan,
+                        maxLines = 1
                     )
                     Text(
                         text = "${formatNumber(hud.distanceMeters)}m / ${hud.summitTargetMeters / 1000L}km",
@@ -892,24 +898,54 @@ private fun RaceBottomControls(
                 .testTag("brake_pedal")
         )
 
-        // Center: Speedometer & Nitro bar
+        // Center: Speedometer, Slip/Grip Status & Nitro bar
         Surface(
             color = AsphaltDeep.copy(alpha = 0.78f),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .padding(horizontal = 8.dp)
-                .border(1.dp, AsphaltBorder, RoundedCornerShape(16.dp))
+                .border(
+                    1.dp,
+                    when {
+                        hud.isSkiddingBrake -> Color(0xFF7DD3FC)
+                        hud.isBoggedDown -> SunsetOrange
+                        hud.wheelSlipFraction > 0.35f -> TrophyGold
+                        else -> AsphaltBorder
+                    },
+                    RoundedCornerShape(16.dp)
+                )
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "${hud.speedKmh.toInt()} km/h",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = "${hud.speedKmh.toInt()} km/h",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    val slipTag = when {
+                        hud.isSkiddingBrake -> "ЮЗ • СКОЛЬЗИТ"
+                        hud.isBoggedDown -> "ВЯЗНЕТ"
+                        hud.wheelSlipFraction > 0.32f -> "ПРОБУКСОВКА"
+                        hud.weatherCondition != WeatherCondition.CLEAR -> "${hud.weatherCondition.label} ${hud.windSpeedKmh.toInt()} км/ч"
+                        else -> null
+                    }
+                    if (slipTag != null) {
+                        Text(
+                            text = slipTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                hud.isSkiddingBrake -> Color(0xFF7DD3FC)
+                                hud.isBoggedDown -> SunsetOrange
+                                hud.wheelSlipFraction > 0.32f -> TrophyGold
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LinearProgressIndicator(
                         progress = { hud.nitroFraction },

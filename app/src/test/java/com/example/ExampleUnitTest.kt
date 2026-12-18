@@ -218,4 +218,83 @@ class PhysicsAndTerrainTest {
             assertTrue(mission.descriptionForTier(1).contains(t1Target.toString()))
         }
     }
+
+    @Test
+    fun weatherAndSurfacePhysicsBehaveRealistically() {
+        // 1. Ice wheelspin & brake lockup skid vs Arctic Spiked traction
+        val slickBuild = CustomBuild(
+            name = "Ice Slick",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.SLICK.id,
+            driveModeId = DriveMode.RWD.id
+        )
+        val spikedBuild = CustomBuild(
+            name = "Ice Spiked",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.ARCTIC_SPIKED.id,
+            driveModeId = DriveMode.AWD.id
+        )
+        val iceSlick = PhysicsEngine(slickBuild, TrackType.ARCTIC)
+        val iceSpiked = PhysicsEngine(spikedBuild, TrackType.ARCTIC)
+
+        // Position both right inside the first ICE zone (46m..64m)
+        iceSlick.x = 48f
+        iceSlick.y = iceSlick.terrain.heightAt(48f) + 0.55f
+        iceSpiked.x = 48f
+        iceSpiked.y = iceSpiked.terrain.heightAt(48f) + 0.65f
+        iceSlick.gasPressed = true
+        iceSpiked.gasPressed = true
+
+        repeat(45) {
+            iceSlick.stepFrame(1f / 60f)
+            iceSpiked.stepFrame(1f / 60f)
+        }
+        assertTrue("Expected wheelspin on ice with slicks, got ${iceSlick.wheelSlipRatio}", iceSlick.wheelSlipRatio > 0.25f)
+        assertTrue("Expected spiked AWD to gain more speed on ice than slicks (${iceSpiked.vx} vs ${iceSlick.vx})", iceSpiked.vx > iceSlick.vx)
+
+        // Braking hard at speed on ice locks wheels & skids
+        iceSlick.x = 52f
+        iceSlick.y = iceSlick.terrain.heightAt(52f) + iceSlick.wheelType.radiusMeters + iceSlick.suspensionKit.travelMeters * 0.55f
+        iceSlick.angle = 0f
+        iceSlick.vy = 0f
+        iceSlick.gasPressed = false
+        iceSlick.brakePressed = true
+        iceSlick.vx = 14f
+        repeat(12) { iceSlick.stepFrame(1f / 60f) }
+        assertTrue("Expected brake lockup skid on ice", iceSlick.isSkiddingBrake)
+        assertTrue("Expected negative slip ratio on brake lockup, got ${iceSlick.wheelSlipRatio}", iceSlick.wheelSlipRatio < -0.15f)
+
+        // 2. Mud sinkage & bogging vs Monster Knobby + AWD
+        val mudSlick = PhysicsEngine(slickBuild, TrackType.COUNTRYSIDE)
+        val mudKnobby = PhysicsEngine(
+            CustomBuild(
+                name = "Mud Crusher",
+                chassisId = ChassisType.BUGGY.id,
+                wheelId = WheelType.MONSTER_KNOBBY.id,
+                driveModeId = DriveMode.AWD.id
+            ),
+            TrackType.COUNTRYSIDE
+        )
+        mudSlick.x = 48f
+        mudSlick.y = mudSlick.terrain.heightAt(48f) + 0.55f
+        mudSlick.vx = 4f
+        mudKnobby.x = 48f
+        mudKnobby.y = mudKnobby.terrain.heightAt(48f) + 0.80f
+        mudKnobby.vx = 4f
+        mudSlick.gasPressed = true
+        mudKnobby.gasPressed = true
+
+        repeat(60) {
+            mudSlick.stepFrame(1f / 60f)
+            mudKnobby.stepFrame(1f / 60f)
+        }
+        assertTrue("Expected slick tires to sink into mud, got ${mudSlick.mudSinkDepth}", mudSlick.mudSinkDepth > 0.05f)
+        assertTrue("Expected knobby AWD to pull better through mud (${mudKnobby.vx} vs ${mudSlick.vx})", mudKnobby.vx > mudSlick.vx)
+
+        // 3. Dynamic weather cycles produce wind and lower grip during storms
+        val weatherCalm = iceSpiked.terrain.computeWeatherState(10f, 1f)
+        val weatherStorm = iceSpiked.terrain.computeWeatherState(340f, 2f)
+        assertTrue("Expected storm intensity > calm intensity", weatherStorm.intensity > weatherCalm.intensity)
+        assertTrue("Expected storm to reduce grip multiplier", weatherStorm.gripMultiplier < weatherCalm.gripMultiplier)
+    }
 }

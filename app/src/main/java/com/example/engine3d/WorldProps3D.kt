@@ -16,6 +16,7 @@ object WorldProps3D {
 
     fun addGroundedProps(
         mesh: MeshBuffer,
+        foliageMesh: MeshBuffer,
         shadowMesh: MeshBuffer,
         animatedAnchors: MutableList<AnimatedPropAnchor>,
         terrain: TerrainEngine,
@@ -30,8 +31,8 @@ object WorldProps3D {
         val zMid = -4.95f
         val zFar = -6.55f
 
-        addForegroundEdgeDetail(mesh, shadowMesh, terrain, trackType, x, seed, frontHeightAt)
-        addForegroundEdgeDetail(mesh, shadowMesh, terrain, trackType, x + 4.0f, seed + 17, frontHeightAt)
+        addForegroundEdgeDetail(mesh, foliageMesh, shadowMesh, terrain, trackType, x, seed, frontHeightAt)
+        addForegroundEdgeDetail(mesh, foliageMesh, shadowMesh, terrain, trackType, x + 4.0f, seed + 17, frontHeightAt)
 
         when (trackType) {
             TrackType.COUNTRYSIDE -> {
@@ -47,17 +48,17 @@ object WorldProps3D {
                     buildCountryHouse(mesh, shadowMesh, x, zMid - 0.4f, seed, backHeightAt)
                 } else if (seed % 16 == 0) {
                     val ty = backHeightAt(x, zMid) - 0.30f
-                    buildOakTree(mesh, x, ty, zMid, scale, seed)
+                    buildOakTree(mesh, foliageMesh, x, ty, zMid, scale, seed)
                     addDropShadow(shadowMesh, x - 0.55f, ty + 0.36f, zMid + 0.35f, 2.5f * scale, 2.0f * scale)
                 } else {
                     val ty = backHeightAt(x, zNear) - 0.30f
-                    buildPineTree(mesh, x, ty, zNear, scale * 0.92f, Color(0xFF238636), Color(0xFF38B000))
+                    buildPineTree(mesh, foliageMesh, x, ty, zNear, scale * 0.92f, Color(0xFF238636), Color(0xFF38B000))
                     addDropShadow(shadowMesh, x - 0.45f, ty + 0.36f, zNear + 0.25f, 2.0f * scale, 1.6f * scale)
                 }
 
                 if (seed % 24 == 0) {
                     val fy = backHeightAt(x + 3f, zFar) - 0.35f
-                    buildOakTree(mesh, x + 3f, fy, zFar, scale * 1.15f, seed + 5)
+                    buildOakTree(mesh, foliageMesh, x + 3f, fy, zFar, scale * 1.15f, seed + 5)
                     addDropShadow(shadowMesh, x + 2.4f, fy + 0.40f, zFar + 0.35f, 2.7f * scale, 2.2f * scale)
                 }
             }
@@ -67,11 +68,11 @@ object WorldProps3D {
                     buildForestCabin(mesh, shadowMesh, x, zMid - 0.5f, backHeightAt)
                 } else {
                     val ty1 = backHeightAt(x, zNear) - 0.32f
-                    buildPineTree(mesh, x, ty1, zNear, scale, Color(0xFF1B4D24), Color(0xFF2E7D32))
+                    buildPineTree(mesh, foliageMesh, x, ty1, zNear, scale, Color(0xFF1B4D24), Color(0xFF2E7D32))
                     addDropShadow(shadowMesh, x - 0.5f, ty1 + 0.37f, zNear + 0.25f, 2.1f * scale, 1.8f * scale)
                 }
                 val ty2 = backHeightAt(x + 3.5f, zFar) - 0.38f
-                buildPineTree(mesh, x + 3.5f, ty2, zFar, scale * 1.25f, Color(0xFF143B1C), Color(0xFF236630))
+                buildPineTree(mesh, foliageMesh, x + 3.5f, ty2, zFar, scale * 1.25f, Color(0xFF143B1C), Color(0xFF236630))
                 addDropShadow(shadowMesh, x + 3.0f, ty2 + 0.44f, zFar + 0.3f, 2.4f * scale, 2.0f * scale)
 
                 if (seed % 16 == 0) {
@@ -109,7 +110,7 @@ object WorldProps3D {
                     buildArcticStation(mesh, shadowMesh, x, zMid - 0.4f, backHeightAt)
                 } else if (seed % 16 == 0) {
                     val ty = backHeightAt(x, zMid) - 0.30f
-                    buildPineTree(mesh, x, ty, zMid, scale * 1.05f, Color(0xFF1F4E5F), Color(0xFFE0F2FE))
+                    buildPineTree(mesh, foliageMesh, x, ty, zMid, scale * 1.05f, Color(0xFF1F4E5F), Color(0xFFE0F2FE))
                     addDropShadow(shadowMesh, x - 0.45f, ty + 0.36f, zMid + 0.25f, 2.0f * scale, 1.6f * scale)
                 }
                 val iy = backHeightAt(x, zNear) - 0.35f
@@ -152,6 +153,7 @@ object WorldProps3D {
 
     private fun addForegroundEdgeDetail(
         mesh: MeshBuffer,
+        foliageMesh: MeshBuffer,
         shadowMesh: MeshBuffer,
         terrain: TerrainEngine,
         trackType: TrackType,
@@ -176,26 +178,26 @@ object WorldProps3D {
                     mesh.addCylinderY(x, roadEdgeY - 0.08f, 2.08f, 0.065f, 0.055f, 0.42f, 7, Color(0xFFF8FAFC))
                     mesh.addRoundedBox(x, roadEdgeY + 0.26f, 2.08f, 0.09f, 0.09f, 0.09f, 0.02f, Color(0xFFFF6B1A), 0.7f)
                 }
-                // Lush grass & wildflower tufts along foreground verge and embankment
-                mesh.addOrganicRock(fx, roadEdgeY + 0.05f, roadEdgeZ, 0.34f, 0.16f, 0.24f, seed, 3, 6, Color(0xFF38B000))
-                mesh.addOrganicRock(fx + 0.28f, slopeY + 0.06f, slopeZ, 0.48f * rockScale, 0.24f * rockScale, 0.36f * rockScale, seed + 5, 4, 7, Color(0xFF2F9E44))
+                // Lush swaying grass & wildflower tufts along foreground verge and embankment
+                foliageMesh.addOrganicRock(fx, roadEdgeY + 0.05f, roadEdgeZ, 0.34f, 0.16f, 0.24f, seed, 3, 6, Color(0xFF38B000))
+                foliageMesh.addOrganicRock(fx + 0.28f, slopeY + 0.06f, slopeZ, 0.48f * rockScale, 0.24f * rockScale, 0.36f * rockScale, seed + 5, 4, 7, Color(0xFF2F9E44))
                 if (seed % 8 == 0) {
-                    mesh.addSphere(fx + 0.14f, roadEdgeY + 0.15f, roadEdgeZ + 0.06f, 0.09f, 0.09f, 0.09f, 3, 5, Color(0xFFFFC82C))
-                    mesh.addSphere(fx - 0.12f, slopeY + 0.16f, slopeZ, 0.10f, 0.10f, 0.10f, 3, 5, Color(0xFFF8FAFC))
+                    foliageMesh.addSphere(fx + 0.14f, roadEdgeY + 0.15f, roadEdgeZ + 0.06f, 0.09f, 0.09f, 0.09f, 3, 5, Color(0xFFFFC82C))
+                    foliageMesh.addSphere(fx - 0.12f, slopeY + 0.16f, slopeZ, 0.10f, 0.10f, 0.10f, 3, 5, Color(0xFFF8FAFC))
                 }
                 // Shoreline cobblestone boulder on lower slope
                 mesh.addOrganicRock(fx - 0.4f, shoreY + 0.12f, shoreZ, 0.56f * rockScale, 0.32f * rockScale, 0.45f * rockScale, seed + 9, 4, 7, Color(0xFF64748B))
                 addDropShadow(shadowMesh, fx - 0.5f, shoreY + 0.06f, shoreZ + 0.18f, 1.05f * rockScale, 0.85f * rockScale)
             }
             TrackType.FOREST -> {
-                // Mossy boulders, fallen pine logs, and forest ferns across foreground slope
-                mesh.addOrganicRock(fx, roadEdgeY + 0.05f, roadEdgeZ, 0.32f, 0.16f, 0.22f, seed, 3, 6, Color(0xFF2E7D32))
+                // Mossy boulders, fallen pine logs, and swaying forest ferns across foreground slope
+                foliageMesh.addOrganicRock(fx, roadEdgeY + 0.05f, roadEdgeZ, 0.32f, 0.16f, 0.22f, seed, 3, 6, Color(0xFF2E7D32))
                 mesh.addOrganicRock(fx + 0.5f, slopeY + 0.10f, slopeZ, 0.52f * rockScale, 0.32f * rockScale, 0.42f * rockScale, seed + 3, 4, 7, Color(0xFF475569))
-                mesh.addOrganicRock(fx + 0.52f, slopeY + 0.24f, slopeZ, 0.34f * rockScale, 0.14f * rockScale, 0.30f * rockScale, seed + 4, 3, 6, Color(0xFF238636))
+                foliageMesh.addOrganicRock(fx + 0.52f, slopeY + 0.24f, slopeZ, 0.34f * rockScale, 0.14f * rockScale, 0.30f * rockScale, seed + 4, 3, 6, Color(0xFF238636))
                 if (seed % 16 == 0) {
                     mesh.addCylinderZ(fx - 0.6f, shoreY + 0.14f, shoreZ, 0.16f, 1.05f, 8, Color(0xFF5C4033), Color(0xFF795548))
                 } else {
-                    mesh.addOrganicRock(fx - 0.4f, shoreY + 0.08f, shoreZ, 0.46f * rockScale, 0.24f * rockScale, 0.38f * rockScale, seed + 11, 4, 6, Color(0xFF1B4D24))
+                    foliageMesh.addOrganicRock(fx - 0.4f, shoreY + 0.08f, shoreZ, 0.46f * rockScale, 0.24f * rockScale, 0.38f * rockScale, seed + 11, 4, 6, Color(0xFF1B4D24))
                 }
                 addDropShadow(shadowMesh, fx + 0.4f, slopeY + 0.05f, slopeZ + 0.15f, 1.0f * rockScale, 0.8f * rockScale)
             }
@@ -431,15 +433,16 @@ object WorldProps3D {
         addDropShadow(shadowMesh, x - 0.5f, groundPeak - 0.06f, z + 0.4f, 4.6f, 3.2f)
     }
 
-    private fun buildOakTree(mesh: MeshBuffer, x: Float, baseY: Float, z: Float, scale: Float, seed: Int) {
-        mesh.addCylinderY(x, baseY, z, 0.25f, 0.14f, 1.95f * scale, 9, Color(0xFF6B4226))
-        mesh.addOrganicRock(x, baseY + 2.25f * scale, z, 1.20f * scale, 0.96f * scale, 1.15f * scale, seed, 5, 8, Color(0xFF2E9F3A))
-        mesh.addOrganicRock(x - 0.45f, baseY + 2.55f * scale, z + 0.15f, 0.82f * scale, 0.72f * scale, 0.82f * scale, seed + 11, 5, 8, Color(0xFF38B000))
-        mesh.addOrganicRock(x + 0.50f, baseY + 2.65f * scale, z - 0.15f, 0.76f * scale, 0.70f * scale, 0.76f * scale, seed + 23, 5, 8, Color(0xFF4ADE80))
+    private fun buildOakTree(trunkMesh: MeshBuffer, foliageMesh: MeshBuffer, x: Float, baseY: Float, z: Float, scale: Float, seed: Int) {
+        trunkMesh.addCylinderY(x, baseY, z, 0.25f, 0.14f, 1.95f * scale, 9, Color(0xFF6B4226))
+        foliageMesh.addOrganicRock(x, baseY + 2.25f * scale, z, 1.20f * scale, 0.96f * scale, 1.15f * scale, seed, 5, 8, Color(0xFF2E9F3A))
+        foliageMesh.addOrganicRock(x - 0.45f, baseY + 2.55f * scale, z + 0.15f, 0.82f * scale, 0.72f * scale, 0.82f * scale, seed + 11, 5, 8, Color(0xFF38B000))
+        foliageMesh.addOrganicRock(x + 0.50f, baseY + 2.65f * scale, z - 0.15f, 0.76f * scale, 0.70f * scale, 0.76f * scale, seed + 23, 5, 8, Color(0xFF4ADE80))
     }
 
     private fun buildPineTree(
-        mesh: MeshBuffer,
+        trunkMesh: MeshBuffer,
+        foliageMesh: MeshBuffer,
         x: Float,
         baseY: Float,
         z: Float,
@@ -447,10 +450,10 @@ object WorldProps3D {
         lowerColor: Color,
         upperColor: Color
     ) {
-        mesh.addCylinderY(x, baseY, z, 0.22f, 0.12f, 1.6f * scale, 9, Color(0xFF4A3122))
-        mesh.addConeY(x, baseY + 1.15f * scale, z, 1.18f * scale, 1.95f * scale, 10, lowerColor)
-        mesh.addConeY(x, baseY + 2.15f * scale, z, 0.90f * scale, 1.65f * scale, 10, lowerColor)
-        mesh.addConeY(x, baseY + 3.05f * scale, z, 0.62f * scale, 1.30f * scale, 10, upperColor)
+        trunkMesh.addCylinderY(x, baseY, z, 0.22f, 0.12f, 1.6f * scale, 9, Color(0xFF4A3122))
+        foliageMesh.addConeY(x, baseY + 1.15f * scale, z, 1.18f * scale, 1.95f * scale, 10, lowerColor)
+        foliageMesh.addConeY(x, baseY + 2.15f * scale, z, 0.90f * scale, 1.65f * scale, 10, lowerColor)
+        foliageMesh.addConeY(x, baseY + 3.05f * scale, z, 0.62f * scale, 1.30f * scale, 10, upperColor)
     }
 
     private fun buildSaguaroCactus(mesh: MeshBuffer, x: Float, baseY: Float, z: Float, scale: Float) {

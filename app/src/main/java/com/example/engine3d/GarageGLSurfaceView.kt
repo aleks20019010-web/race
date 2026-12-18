@@ -92,6 +92,9 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
     private var activeTrack: TrackType? = null
     private var vehicleModel: Vehicle3DModel? = null
     private val stageMesh = MeshBuffer()
+    private val glossyPadMesh = MeshBuffer()
+    private val showroomBeamMesh = MeshBuffer()
+    private val showroomMotesMesh = MeshBuffer()
     private val backdropMesh = MeshBuffer()
     private var startNanos = System.nanoTime()
 
@@ -188,6 +191,24 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(prog.uModelMatrix, 1, false, matrix.model, 0)
         stageMesh.draw(prog)
 
+        // 2b. Glossy Reflective Showroom Turntable Floor Sheen
+        if (!glossyPadMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_LIQUID)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.30f)
+            Matrix.setIdentityM(matrix.model, 0)
+            val padMvp = matrix.computeMvp()
+            GLES20.glUniformMatrix4fv(prog.uMvpMatrix, 1, false, padMvp, 0)
+            GLES20.glUniformMatrix4fv(prog.uModelMatrix, 1, false, matrix.model, 0)
+            glossyPadMesh.draw(prog)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
+        }
+
         // 3. 3D Custom Vehicle with contact shadow on turntable
         val wheel = WheelType.fromId(targetBuild.wheelId)
         val susp = SuspensionKit.fromId(targetBuild.suspensionKitId)
@@ -212,18 +233,105 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
             timeSec = elapsedSec,
             groundYUnderVehicle = 0f,
             speedMs = 0f,
-            headlightAlpha = 0.16f
+            headlightAlpha = 0.16f,
+            lightDirX = 0.52f,
+            lightDirY = 0.86f
         )
+
+        // 4. Volumetric Overhead Studio Spotlight Cones & Orbiting Dust Motes
+        if (!showroomBeamMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.09f)
+            Matrix.setIdentityM(matrix.model, 0)
+            val beamMvp = matrix.computeMvp()
+            GLES20.glUniformMatrix4fv(prog.uMvpMatrix, 1, false, beamMvp, 0)
+            GLES20.glUniformMatrix4fv(prog.uModelMatrix, 1, false, matrix.model, 0)
+            showroomBeamMesh.draw(prog)
+
+            // Orbiting ambient dust motes catching spotlight beams
+            GLES20.glUniform1f(prog.uAlpha, 0.55f)
+            Matrix.setIdentityM(matrix.model, 0)
+            Matrix.rotateM(matrix.model, 0, elapsedSec * 11f, 0f, 1f, 0f)
+            Matrix.translateM(matrix.model, 0, 0f, sin(elapsedSec * 1.2f) * 0.14f, 0f)
+            val moteMvp = matrix.computeMvp()
+            GLES20.glUniformMatrix4fv(prog.uMvpMatrix, 1, false, moteMvp, 0)
+            GLES20.glUniformMatrix4fv(prog.uModelMatrix, 1, false, matrix.model, 0)
+            showroomMotesMesh.draw(prog)
+
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
+        }
     }
 
     private fun rebuildStageMesh(track: TrackType) {
         stageMesh.clear()
+        glossyPadMesh.clear()
+        showroomBeamMesh.clear()
+        showroomMotesMesh.clear()
         val segments = 32
         val radius = 2.75f
         val innerRadius = 2.46f
         val topColor = track.groundCap
         val sideColor = track.groundFill
         val neonRing = Color(0xFF00E5FF)
+
+        // Glossy showroom inner floor overlay & brushed trim ring
+        for (i in 0 until segments) {
+            val a0 = (i.toFloat() / segments) * (2f * Math.PI.toFloat())
+            val a1 = ((i + 1).toFloat() / segments) * (2f * Math.PI.toFloat())
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
+            glossyPadMesh.addTriangle(
+                0f, 0.014f, 0f,
+                c1 * (innerRadius - 0.04f), 0.014f, s1 * (innerRadius - 0.04f),
+                c0 * (innerRadius - 0.04f), 0.014f, s0 * (innerRadius - 0.04f),
+                Color(0xFF38BDF8),
+                emissive = 0.22f
+            )
+        }
+        stageMesh.addRingY(0f, 0.018f, 0f, innerRadius - 0.04f, 0.035f, segments, Color(0xFF94A3B8))
+
+        // Volumetric studio spotlight cones converging onto the turntable
+        val warmSpot = Color(0xFFFEF3C7)
+        val coolSpot = Color(0xFF7DD3FC)
+        for (k in 0 until 8) {
+            val a0 = (k / 8f) * (2f * Math.PI.toFloat())
+            val a1 = ((k + 1) / 8f) * (2f * Math.PI.toFloat())
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
+            // Left-front warm key light cone
+            showroomBeamMesh.addTriangle(
+                1.55f, 4.4f, 1.35f,
+                c0 * 1.95f, 0.02f, s0 * 1.65f,
+                c1 * 1.95f, 0.02f, s1 * 1.65f,
+                warmSpot,
+                emissive = 0.90f
+            )
+            // Right-back cool rim light cone
+            showroomBeamMesh.addTriangle(
+                -1.75f, 4.1f, -1.25f,
+                c0 * 1.85f, 0.02f, s0 * 1.55f,
+                c1 * 1.85f, 0.02f, s1 * 1.55f,
+                coolSpot,
+                emissive = 0.85f
+            )
+        }
+
+        // Floating dust motes suspended in spotlight air
+        for (m in 0 until 26) {
+            val angle = m * 0.78f
+            val dist = 0.75f + (m % 5) * 0.42f
+            val mx = cos(angle) * dist
+            val mz = sin(angle) * dist
+            val my = 0.45f + ((m * 0.37f) % 2.4f)
+            val moteCol = if (m % 2 == 0) Color(0xFFFEF9C3) else Color(0xFFBAE6FD)
+            showroomMotesMesh.addSphere(mx, my, mz, 0.024f, 0.024f, 0.024f, 3, 5, moteCol, emissive = 0.95f)
+        }
 
         for (i in 0 until segments) {
             val a0 = (i.toFloat() / segments) * (2f * Math.PI.toFloat())

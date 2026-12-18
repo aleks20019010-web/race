@@ -89,6 +89,12 @@ data class RaceHudSnapshot(
     val wheelieSeconds: Int = 0,
     val boostsHit: Int = 0,
     val maxCombo: Int = 1,
+    val weatherCondition: WeatherCondition = WeatherCondition.CLEAR,
+    val weatherIntensity: Float = 0f,
+    val windSpeedKmh: Float = 0f,
+    val wheelSlipFraction: Float = 0f,
+    val isSkiddingBrake: Boolean = false,
+    val isBoggedDown: Boolean = false,
     val endReason: String? = null
 )
 
@@ -173,6 +179,17 @@ class PhysicsEngine(
     var camY = y + 1.2f
     var camZoom = 1f
     var landingShake = 0f
+
+    // Visual & surface-physics telemetry (brake glow, dirt, wheelspin, mud sinkage, weather)
+    var brakeGlow = 0f
+    var vehicleDirt = 0f
+    var wheelSlipRatio = 0f
+    var mudSinkDepth = 0f
+    var isBoggedDown = false
+    var isSkiddingBrake = false
+    var isOnPuddle = false
+    var elapsedTimeSec = 0f
+    var currentWeatherState: WeatherState = terrain.computeWeatherState(x, 0f)
 
     // World entities
     val coins = mutableListOf<CoinSpawn>()
@@ -274,6 +291,10 @@ class PhysicsEngine(
     }
 
     private fun stepPhysics(dt: Float) {
+        elapsedTimeSec += dt
+        val weather = terrain.computeWeatherState(x, elapsedTimeSec)
+        currentWeatherState = weather
+
         if (crashed) {
             crashDelayTimer += dt
             vx *= (1f - 3.5f * dt).coerceAtLeast(0f)
@@ -375,12 +396,15 @@ class PhysicsEngine(
         frontWheelX = frontNomX
         frontWheelY = if (frontGrounded) frontGroundContactY else frontNomY
 
-        // Detect active road surface zone (Ice, Mud, or Boost Pad)
-        val activeZone = if (rearGrounded || frontGrounded) {
+        // Detect active road surface zone (Ice, Mud, Sand, Ash, or Boost Pad) & Puddles
+        val anyGrounded = rearGrounded || frontGrounded
+        val activeZone = if (anyGrounded) {
             terrain.surfaceZoneAt(x)?.type ?: SurfaceZoneType.NORMAL
         } else {
             SurfaceZoneType.NORMAL
         }
+        val onPuddle = anyGrounded && terrain.puddleAt(x) != null
+        isOnPuddle = onPuddle
         currentSurfaceZone = activeZone
         if (activeZone == SurfaceZoneType.BOOST_PAD && boostPadCooldown <= 0f) {
             boostPadTimer = 1.05f
@@ -390,6 +414,16 @@ class PhysicsEngine(
             popups.add(FloatingPopup(x, y + 1.2f, "BOOST PAD!", Color(0xFF00E5FF), 1.0f))
         }
 
+        // Mud & soft sand wheel sinkage
+        val knobbyFactor = if (wheelType == WheelType.MONSTER_KNOBBY) 0.52f else if (wheelType == WheelType.SLICK) 1.35f else 1.0f
+        val targetSink = when (activeZone) {
+            SurfaceZoneType.MUD -> 0.14f * knobbyFactor
+            SurfaceZoneType.SAND -> 0.08f * knobbyFactor
+            SurfaceZoneType.ASH -> 0.045f * knobbyFactor
+            else -> 0f
+        }.coerceIn(0f, 0.18f)
+        mudSinkDepth += (targetSink - mudSinkDepth) * (1f - kotlin.math.exp(-7f * dt))
+
         var totalFx = 0f
         var totalFy = -trackType.gravity * mass
         var totalTorque = 0f
@@ -398,7 +432,27 @@ class PhysicsEngine(
         val dampingK = 15.5f * mass * suspensionKit.dampingScale * suspensionFactor
         val maxSpeedMs = (chassisType.maxSpeedKmh / 3.6f) * wheelType.speedMultiplier *
             (1f + (build.engineLevel - 1) * 0.052f)
-        val grip = wheelType.gripMultiplier * tiresFactor * trackType.gripMultiplier * activeZone.gripMultiplier
+
+        val tireCompat = computeTireSurfaceCompat(activeZone, weather, onPuddle)
+        val puddleGrip = when {
+            onPuddle && abs(vx) > 6.5f -> 0.62f
+            onPuddle -> 0.78f
+            else -> 1.0f
+        }
+        val effectiveGripRatio = (
+            wheelType.gripMultiplier *
+                tiresFactor *
+                trackType.gripMultiplier *
+                activeZone.gripMultiplier *
+                weather.gripMultiplier *
+                puddleGrip *
+                tireCompat
+            ).coerceIn(0.18f, 1.65f)
+        val grip = effectiveGripRatio
+
+        var frameSlipAccum = 0f
+        var frameSlipSamples = 0
+        var frameSkidBrake = false
 
         fun applyWheelForces(
             grounded: Boolean,
@@ -423,21 +477,58 @@ class PhysicsEngine(
             totalTorque += rX * fNormY - rY * fNormX
 
             val vTan = vAnchorX * sample.tangentX + vAnchorY * sample.tangentY
+            val normalLoadScale = (fn / (mass * 4.5f)).coerceIn(0.32f, 1.55f)
+            val wheelTractionLimit = chassisType.basePower * mass * engineFactor * 1.28f * effectiveGripRatio * (0.45f + 0.55f * normalLoadScale)
+
             var fTan = 0f
+            var localSlip = 0f
             if (effectiveGas && isDriveWheel) {
                 val speedRatio = (vTan / maxSpeedMs).coerceIn(0f, 1.25f)
                 val torqueCurve = (1f - 0.60f * speedRatio).coerceAtLeast(0.20f)
                 val wheelShare = if (driveMode.isAllWheelDrive) 0.72f else 1.0f
-                fTan += chassisType.basePower * mass * engineFactor * grip * torqueCurve * wheelShare
+                val dryGripBonus = effectiveGripRatio.coerceAtLeast(1.0f)
+                val requestedDrive = chassisType.basePower * mass * engineFactor * dryGripBonus * torqueCurve * wheelShare
+
+                // Traction ceiling: if surface grip cannot hold torque, wheels spin out (пробуксовка)
+                if (requestedDrive > wheelTractionLimit) {
+                    val overRatio = ((requestedDrive - wheelTractionLimit) / requestedDrive).coerceIn(0f, 1f)
+                    val kineticRetention = when {
+                        activeZone == SurfaceZoneType.ICE && wheelType != WheelType.ARCTIC_SPIKED -> 0.64f
+                        activeZone == SurfaceZoneType.MUD && wheelType != WheelType.MONSTER_KNOBBY -> 0.68f
+                        else -> 0.80f
+                    }
+                    fTan += wheelTractionLimit * kineticRetention
+                    localSlip = (0.28f + overRatio * 0.85f).coerceIn(0f, 1f)
+                } else {
+                    fTan += requestedDrive
+                    if (activeZone == SurfaceZoneType.MUD || activeZone == SurfaceZoneType.ICE || activeZone == SurfaceZoneType.SAND) {
+                        localSlip = ((requestedDrive / wheelTractionLimit) * 0.35f).coerceIn(0f, 0.45f)
+                    }
+                }
             }
             if (effectiveBrake) {
-                if (vTan > 0.7f) {
-                    fTan -= 22f * mass * grip
+                val dryBrakeBonus = effectiveGripRatio.coerceAtLeast(1.0f)
+                val requestedBrake = (if (vTan > 0.7f) 21f else 10.5f) * mass * dryBrakeBonus
+                val brakeTractionLimit = 19.5f * mass * effectiveGripRatio * (0.45f + 0.55f * normalLoadScale)
+                val lowGripBrakeSurface = activeZone == SurfaceZoneType.ICE ||
+                    onPuddle ||
+                    weather.condition == WeatherCondition.RAIN ||
+                    weather.condition == WeatherCondition.BLIZZARD
+                if (vTan > 2.0f && lowGripBrakeSurface && requestedBrake > brakeTractionLimit) {
+                    // Wheels lock up and vehicle slides / skids (юзом) with reduced kinetic braking
+                    fTan -= brakeTractionLimit * 0.52f
+                    localSlip = -0.90f
+                    frameSkidBrake = true
                 } else {
-                    fTan -= 10.5f * mass * grip
+                    fTan -= requestedBrake.coerceAtMost(brakeTractionLimit * 1.15f)
                 }
             }
             fTan -= vTan * 0.35f * mass
+
+            if (localSlip != 0f) {
+                frameSlipAccum += localSlip
+                frameSlipSamples++
+            }
 
             val ftX = fTan * sample.tangentX
             val ftY = fTan * sample.tangentY
@@ -448,6 +539,10 @@ class PhysicsEngine(
 
         applyWheelForces(rearGrounded, rearPenRaw, rearAnchorRX, rearAnchorRY, rearTerrain, true)
         applyWheelForces(frontGrounded, frontPenRaw, frontAnchorRX, frontAnchorRY, frontTerrain, driveMode.isAllWheelDrive)
+
+        val targetSlip = if (frameSlipSamples > 0) (frameSlipAccum / frameSlipSamples).coerceIn(-1f, 1f) else 0f
+        wheelSlipRatio += (targetSlip - wheelSlipRatio) * (1f - kotlin.math.exp(-12f * dt))
+        isSkiddingBrake = frameSkidBrake
 
         if (effectiveNitro || boostPadTimer > 0f) {
             val nitroThrust = if (effectiveNitro) 21.5f * mass * nitroPowerFactor else 18.0f * mass
@@ -463,6 +558,10 @@ class PhysicsEngine(
             val altFade = (1f - altitudeAboveGround / chassisType.maxLiftAltitudeMeters.coerceAtLeast(0.5f)).coerceIn(0f, 1f)
             val speedFactor = (abs(vx) / 22f).coerceIn(0.25f, 1f)
             totalFy += trackType.gravity * mass * chassisType.airLiftMaxRatio * altFade * speedFactor
+        }
+        // Volcanic thermal ember updrafts & weather gusts mid-air
+        if (airborne && weather.condition == WeatherCondition.EMBER_WIND) {
+            totalFy += 0.55f * weather.intensity * mass
         }
         if (airborne) {
             val airControlTorque = 6.8f * mass * wheelType.airAgilityMultiplier * aeroModule.airControlBoost
@@ -536,9 +635,35 @@ class PhysicsEngine(
         if (!airborne && aeroModule.downforceScale > 0f) {
             totalFy -= 0.09f * aeroModule.downforceScale * vx * abs(vx) * 0.05f
         }
-        val surfaceDrag = if (rearGrounded || frontGrounded) activeZone.dragMultiplier else 1.0f
+        val surfaceDrag = if (anyGrounded) activeZone.dragMultiplier else 1.0f
+        val mudTirePenalty = when (wheelType) {
+            WheelType.MONSTER_KNOBBY -> 0.44f
+            WheelType.ARCTIC_SPIKED -> 0.85f
+            WheelType.SLICK -> 1.68f
+            else -> 1.0f
+        }
+        val awdBogRelief = if (driveMode.isAllWheelDrive) 0.68f else 1.0f
+        val puddleSplashDrag = if (onPuddle && abs(vx) > 4f) 1.55f * mass else 0f
+        val viscousBogDrag = when {
+            !anyGrounded -> 0f
+            activeZone == SurfaceZoneType.MUD -> (1.15f + abs(vx) * 0.62f) * mudTirePenalty * awdBogRelief * mass
+            activeZone == SurfaceZoneType.SAND -> (0.55f + abs(vx) * 0.28f) * mudTirePenalty * awdBogRelief * mass
+            activeZone == SurfaceZoneType.ASH -> (0.35f + abs(vx) * 0.16f) * mass
+            else -> 0f
+        }
+        isBoggedDown = anyGrounded && (activeZone == SurfaceZoneType.MUD || activeZone == SurfaceZoneType.SAND) &&
+            abs(vx) < 4.8f && effectiveGas
+
+        // Weather aerodynamic headwind / tailwind
+        val relWindVx = vx - weather.windForceX
+        val airAeroScale = if (airborne) 0.085f else 0.048f
         totalFx -= vx * 0.14f * surfaceDrag * mass
+        totalFx -= viscousBogDrag * kotlin.math.sign(vx)
+        totalFx -= puddleSplashDrag * kotlin.math.sign(vx)
+        totalFx -= relWindVx * airAeroScale * weather.dragMultiplier * mass
+        totalFx += weather.windForceX * (if (airborne) 0.45f else 0.18f) * mass
         totalFy -= vy * 0.18f * mass
+
         val angDamping = (if (airborne) 2.2f else 6.8f) * mass
         totalTorque -= angularVel * angDamping
 
@@ -562,7 +687,12 @@ class PhysicsEngine(
             if (vx < 0f) vx = 0f
         }
 
-        val wheelLinearSpeed = if (rearGrounded || frontGrounded) vx else if (effectiveGas) 18f else if (effectiveBrake) -12f else vx * 0.5f
+        val wheelLinearSpeed = when {
+            !anyGrounded -> if (effectiveGas) 18f else if (effectiveBrake) -12f else vx * 0.5f
+            wheelSlipRatio > 0.05f -> vx + wheelSlipRatio * 14.5f
+            wheelSlipRatio < -0.15f -> vx * (1f + wheelSlipRatio).coerceIn(0f, 1f)
+            else -> vx
+        }
         wheelRotation += (wheelLinearSpeed / wheelR) * dt
 
         if (x > maxDistance) {
@@ -718,60 +848,102 @@ class PhysicsEngine(
             outOfFuelStopTimer = 0f
         }
 
+        val isHardBraking = effectiveBrake && abs(vx) > 2.2f
+        if (isHardBraking) {
+            brakeGlow = (brakeGlow + dt * 2.4f).coerceAtMost(1f)
+        } else {
+            brakeGlow = (brakeGlow - dt * 1.15f).coerceAtLeast(0f)
+        }
+        if ((rearGrounded || frontGrounded) && (abs(vx) > 2.0f || abs(wheelSlipRatio) > 0.25f)) {
+            val dirtGainRate = when {
+                activeZone == SurfaceZoneType.MUD -> 0.16f + abs(wheelSlipRatio) * 0.10f
+                activeZone == SurfaceZoneType.SAND -> 0.09f + abs(wheelSlipRatio) * 0.06f
+                activeZone == SurfaceZoneType.ASH -> 0.07f
+                activeZone == SurfaceZoneType.ICE -> 0.03f
+                onPuddle -> -0.08f // water puddle washes some mud off!
+                weather.condition == WeatherCondition.SANDSTORM -> 0.045f * weather.intensity
+                weather.condition == WeatherCondition.RAIN -> -0.025f * weather.intensity
+                trackType == TrackType.CANYON || trackType == TrackType.VOLCANO -> 0.025f
+                else -> 0.015f
+            }
+            vehicleDirt = (vehicleDirt + dirtGainRate * dt * (abs(vx) / 14f + abs(wheelSlipRatio)).coerceIn(0.4f, 1.8f)).coerceIn(0f, 0.88f)
+        }
+
         smokeCooldown -= dt
         if (smokeCooldown <= 0f) {
             smokeCooldown = 0.032f
+            val exX = x - cosA * (chassisType.chassisWidth * 0.48f)
+            val exY = y - sinA * (chassisType.chassisWidth * 0.48f)
             if (effectiveNitro) {
-                val exX = x - cosA * (chassisType.chassisWidth * 0.48f)
-                val exY = y - sinA * (chassisType.chassisWidth * 0.48f)
                 particles.add(
                     Particle(
                         x = exX,
                         y = exY,
-                        vx = -cosA * 7f + vx * 0.2f,
-                        vy = -sinA * 7f + ((Math.random().toFloat() - 0.5f) * 1.6f),
-                        radius = 0.19f,
-                        life = 0.28f,
-                        maxLife = 0.28f,
+                        vx = -cosA * 7.5f + vx * 0.2f,
+                        vy = -sinA * 7.5f + ((Math.random().toFloat() - 0.5f) * 1.6f),
+                        radius = 0.21f,
+                        life = 0.30f,
+                        maxLife = 0.30f,
                         color = Color(0xFF00E5FF)
                     )
                 )
             } else if (effectiveGas) {
-                val exX = x - cosA * (chassisType.chassisWidth * 0.46f)
-                val exY = y - sinA * (chassisType.chassisWidth * 0.46f)
+                val isBackfire = Math.random() < 0.14 && abs(vx) > 9f
                 particles.add(
                     Particle(
                         x = exX,
                         y = exY,
-                        vx = -cosA * 2.8f,
-                        vy = 1.2f,
-                        radius = 0.12f,
-                        life = 0.35f,
-                        maxLife = 0.35f,
-                        color = Color(0xFFD0D8E8)
+                        vx = -cosA * (if (isBackfire) 5.5f else 2.8f),
+                        vy = if (isBackfire) 0.4f else 1.25f,
+                        radius = if (isBackfire) 0.16f else 0.13f,
+                        life = if (isBackfire) 0.18f else 0.38f,
+                        maxLife = if (isBackfire) 0.18f else 0.38f,
+                        color = if (isBackfire) Color(0xFFFF6B1A) else Color(0xFFCBD5E1)
+                    )
+                )
+            } else if (isHardBraking && Math.random() < 0.35) {
+                particles.add(
+                    Particle(
+                        x = if (frontGrounded) frontWheelX else rearWheelX,
+                        y = (if (frontGrounded) frontWheelY else rearWheelY) - wheelR * 0.5f,
+                        vx = -vx * 0.25f + (Math.random().toFloat() - 0.5f) * 2.5f,
+                        vy = 1.4f + Math.random().toFloat() * 1.8f,
+                        radius = 0.08f,
+                        life = 0.22f,
+                        maxLife = 0.22f,
+                        color = Color(0xFFFFB74D)
                     )
                 )
             }
-            if ((rearGrounded || frontGrounded) && (abs(vx) > 2.0f && (effectiveGas || effectiveBrake))) {
-                val isSkidSmoke = (effectiveBrake && abs(vx) > 4.5f) || (effectiveGas && activeZone != SurfaceZoneType.NORMAL)
+            val spinningSpray = abs(wheelSlipRatio) > 0.22f
+            if ((rearGrounded || frontGrounded) && ((abs(vx) > 2.0f && (effectiveGas || effectiveBrake)) || spinningSpray || (onPuddle && abs(vx) > 4f))) {
+                val isSkidSmoke = isSkiddingBrake || (effectiveBrake && abs(vx) > 4.5f) || (effectiveGas && activeZone != SurfaceZoneType.NORMAL)
                 val sprayColor = when {
+                    onPuddle -> Color(0xFF7DD3FC)
                     activeZone == SurfaceZoneType.ICE -> Color(0xFFE0F2FE)
                     activeZone == SurfaceZoneType.MUD -> Color(0xFF5C4033)
+                    activeZone == SurfaceZoneType.SAND -> Color(0xFFE06D3B)
+                    activeZone == SurfaceZoneType.ASH -> Color(0xFF57534E)
                     isSkidSmoke -> Color(0xFFCBD5E1)
                     else -> trackType.groundCap
                 }
-                particles.add(
-                    Particle(
-                        x = if (rearGrounded) rearWheelX else frontWheelX,
-                        y = (if (rearGrounded) rearWheelY else frontWheelY) - wheelR * 0.72f,
-                        vx = -vx * 0.35f + (Math.random().toFloat() - 0.5f) * 2.2f,
-                        vy = 1.6f + Math.random().toFloat() * 1.9f,
-                        radius = if (isSkidSmoke) 0.16f else 0.10f,
-                        life = if (isSkidSmoke) 0.42f else 0.32f,
-                        maxLife = if (isSkidSmoke) 0.42f else 0.32f,
-                        color = sprayColor
+                val wheelSrcX = if (rearGrounded) rearWheelX else frontWheelX
+                val wheelSrcY = (if (rearGrounded) rearWheelY else frontWheelY) - wheelR * 0.72f
+                val sprayCount = if (spinningSpray || onPuddle) 2 else 1
+                repeat(sprayCount) {
+                    particles.add(
+                        Particle(
+                            x = wheelSrcX,
+                            y = wheelSrcY,
+                            vx = -vx * 0.35f - abs(wheelSlipRatio) * 4.5f + (Math.random().toFloat() - 0.5f) * 2.4f,
+                            vy = 1.8f + abs(wheelSlipRatio) * 2.6f + Math.random().toFloat() * 1.9f,
+                            radius = if (spinningSpray || onPuddle) 0.17f else if (isSkidSmoke) 0.15f else 0.10f,
+                            life = if (isSkidSmoke) 0.44f else 0.32f,
+                            maxLife = if (isSkidSmoke) 0.44f else 0.32f,
+                            color = sprayColor
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -935,11 +1107,63 @@ class PhysicsEngine(
         return Triple(nightFactor, sunsetFactor, label)
     }
 
+    private fun computeTireSurfaceCompat(
+        zone: SurfaceZoneType,
+        weather: WeatherState,
+        onPuddle: Boolean
+    ): Float {
+        val zoneFactor = when (zone) {
+            SurfaceZoneType.ICE -> when (wheelType) {
+                WheelType.ARCTIC_SPIKED -> 1.78f
+                WheelType.MONSTER_KNOBBY -> 1.14f
+                WheelType.GYRO_NEON -> 1.04f
+                WheelType.SLICK -> 0.58f
+                WheelType.ALL_TERRAIN -> 0.95f
+            }
+            SurfaceZoneType.MUD -> when (wheelType) {
+                WheelType.MONSTER_KNOBBY -> 1.65f
+                WheelType.ARCTIC_SPIKED -> 1.15f
+                WheelType.ALL_TERRAIN -> 1.02f
+                WheelType.GYRO_NEON -> 0.92f
+                WheelType.SLICK -> 0.54f
+            }
+            SurfaceZoneType.SAND, SurfaceZoneType.ASH -> when (wheelType) {
+                WheelType.MONSTER_KNOBBY -> 1.42f
+                WheelType.ALL_TERRAIN -> 1.12f
+                WheelType.ARCTIC_SPIKED -> 1.05f
+                WheelType.GYRO_NEON -> 0.95f
+                WheelType.SLICK -> 0.68f
+            }
+            SurfaceZoneType.BOOST_PAD -> if (wheelType == WheelType.SLICK) 1.12f else 1.0f
+            SurfaceZoneType.NORMAL -> 1.0f
+        }
+        val wetFactor = if (onPuddle || weather.condition == WeatherCondition.RAIN) {
+            when (wheelType) {
+                WheelType.ALL_TERRAIN -> 1.08f
+                WheelType.SLICK -> 0.74f
+                else -> 1.0f
+            }
+        } else 1.0f
+        return zoneFactor * wetFactor
+    }
+
     fun snapshotHud(): RaceHudSnapshot {
         val speedMs = sqrt(vx * vx + vy * vy)
         val speedKmh = (speedMs * 3.6f).coerceAtMost(199f)
         val fuelFrac = (fuelRemaining / max(1f, fuelSecondsTotal)).coerceIn(0f, 1f)
         val (_, _, todLabel) = computeDayNightState()
+        val slipAbs = abs(wheelSlipRatio).coerceIn(0f, 1f)
+        val rpmBoost = if (wheelSlipRatio > 0.1f) wheelSlipRatio * 0.55f else 0f
+        val alertText = when {
+            isOnPuddle && speedMs > 5f -> "ЛУЖА • СНОС!"
+            currentSurfaceZone == SurfaceZoneType.ICE && isSkiddingBrake -> "ГОЛОЛЁД • ЮЗ!"
+            currentSurfaceZone == SurfaceZoneType.ICE && wheelSlipRatio > 0.25f -> "ГОЛОЛЁД • БУКСУЕТ!"
+            currentSurfaceZone == SurfaceZoneType.MUD && isBoggedDown -> "ГРЯЗЬ • ВЯЗНЕТ!"
+            currentSurfaceZone == SurfaceZoneType.MUD && wheelSlipRatio > 0.25f -> "ГРЯЗЬ • ПРОБУКСОВКА!"
+            currentSurfaceZone != SurfaceZoneType.NORMAL -> currentSurfaceZone.label
+            isSkiddingBrake -> "СКОЛЬЗКО • ЮЗ!"
+            else -> null
+        }
         return RaceHudSnapshot(
             distanceMeters = maxDistance.toLong().coerceAtLeast(0L),
             summitTargetMeters = trackType.summitDistanceMeters,
@@ -949,13 +1173,13 @@ class PhysicsEngine(
             fuelFraction = fuelFrac,
             nitroFraction = nitroCharge.coerceIn(0f, 1f),
             speedKmh = speedKmh,
-            rpmFraction = (speedKmh / 120f).coerceIn(0.08f, 1f),
+            rpmFraction = ((speedKmh / 120f) + rpmBoost).coerceIn(0.08f, 1f),
             isNitroActive = (nitroPressed && fuelRemaining > 0f && nitroCharge > 0.03f) || boostPadTimer > 0f,
             isLowFuel = fuelFrac < 0.25f,
             isPaused = paused,
             checkpointBanner = if (checkpointBannerTimer > 0f) checkpointBannerText else null,
             stuntAlert = popups.lastOrNull()?.text,
-            surfaceAlert = currentSurfaceZone.label.takeIf { it.isNotEmpty() },
+            surfaceAlert = alertText,
             timeOfDayLabel = todLabel,
             comboMultiplier = comboMultiplier,
             comboFraction = (comboTimer / 4.2f).coerceIn(0f, 1f),
@@ -966,6 +1190,12 @@ class PhysicsEngine(
             wheelieSeconds = wheelieSecondsTotal.toInt(),
             boostsHit = boostsHitCount,
             maxCombo = maxComboReached,
+            weatherCondition = currentWeatherState.condition,
+            weatherIntensity = currentWeatherState.intensity,
+            windSpeedKmh = currentWeatherState.windForceX * 3.6f,
+            wheelSlipFraction = slipAbs,
+            isSkiddingBrake = isSkiddingBrake,
+            isBoggedDown = isBoggedDown,
             endReason = endReason
         )
     }

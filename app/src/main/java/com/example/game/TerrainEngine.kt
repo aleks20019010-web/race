@@ -14,10 +14,33 @@ enum class SurfaceZoneType(
     val dragMultiplier: Float
 ) {
     NORMAL("", 1.0f, 1.0f),
-    ICE("ICE", 0.42f, 0.72f),
-    MUD("MUD", 0.60f, 2.65f),
+    ICE("ГОЛОЛЁД", 0.34f, 0.65f),
+    MUD("ГРЯЗЬ", 0.52f, 3.10f),
+    SAND("ПЕСОК", 0.64f, 2.05f),
+    ASH("ПЕПЕЛ", 0.70f, 1.65f),
     BOOST_PAD("BOOST PAD", 1.15f, 0.85f)
 }
+
+enum class WeatherCondition(
+    val label: String,
+    val gripMultiplier: Float,
+    val dragMultiplier: Float
+) {
+    CLEAR("ЯСНО", 1.0f, 1.0f),
+    RAIN("ДОЖДЬ", 0.80f, 1.14f),
+    BLIZZARD("МЕТЕЛЬ", 0.72f, 1.26f),
+    SANDSTORM("ПЫЛЬНАЯ БУРЯ", 0.84f, 1.22f),
+    EMBER_WIND("ПЕПЕЛЬНЫЙ ВЕТЕР", 0.87f, 1.16f),
+    SOLAR_GUST("СОЛН. ВЕТЕР", 0.96f, 1.04f)
+}
+
+data class WeatherState(
+    val condition: WeatherCondition,
+    val intensity: Float,
+    val windForceX: Float,
+    val gripMultiplier: Float,
+    val dragMultiplier: Float
+)
 
 data class SurfaceZone(
     val xStart: Float,
@@ -248,8 +271,9 @@ class TerrainEngine(private val track: TrackType) {
                 idx % 3 == 2 -> SurfaceZoneType.BOOST_PAD
                 track == TrackType.ARCTIC -> SurfaceZoneType.ICE
                 track == TrackType.FOREST || track == TrackType.COUNTRYSIDE -> SurfaceZoneType.MUD
+                track == TrackType.CANYON -> SurfaceZoneType.SAND
+                track == TrackType.VOLCANO -> if (idx % 2 == 0) SurfaceZoneType.BOOST_PAD else SurfaceZoneType.ASH
                 track == TrackType.MOON -> SurfaceZoneType.BOOST_PAD
-                track == TrackType.VOLCANO -> if (idx % 2 == 0) SurfaceZoneType.BOOST_PAD else SurfaceZoneType.NORMAL
                 else -> SurfaceZoneType.NORMAL
             }
             if (type != SurfaceZoneType.NORMAL) {
@@ -257,6 +281,61 @@ class TerrainEngine(private val track: TrackType) {
             }
         }
         return null
+    }
+
+    /**
+     * Matches road puddles rendered by WorldMesh3D so physics hydroplaning aligns visually.
+     */
+    fun puddleAt(x: Float): Float? {
+        if (x < 10f) return null
+        if (track != TrackType.COUNTRYSIDE && track != TrackType.FOREST && track != TrackType.ARCTIC) return null
+        val idx = kotlin.math.round(x / 18f).toInt().coerceAtLeast(1)
+        val px = idx * 18
+        if (kotlin.math.abs(x - px) > 1.70f) return null
+        val fx = px.toFloat()
+        if (bridgeAt(fx) != null || surfaceZoneAt(fx) != null) return null
+        if (!((px * 7) % 5 == 0 || (px * 3) % 7 == 0)) return null
+        val sample = sampleAt(fx)
+        return if (kotlin.math.abs(sample.normalX) < 0.22f) fx else null
+    }
+
+    fun computeWeatherState(x: Float, timeSec: Float): WeatherState {
+        val biomeStorm = when (track) {
+            TrackType.COUNTRYSIDE, TrackType.FOREST -> WeatherCondition.RAIN
+            TrackType.ARCTIC -> WeatherCondition.BLIZZARD
+            TrackType.CANYON -> WeatherCondition.SANDSTORM
+            TrackType.VOLCANO -> WeatherCondition.EMBER_WIND
+            TrackType.MOON -> WeatherCondition.SOLAR_GUST
+        }
+        // First ~80m stay relatively calm, then cycle smoothly across 640m weather fronts
+        val cyclePos = ((x.coerceAtLeast(0f) + 40f) % 640f) / 640f
+        val baseIntensity = when {
+            x < 40f -> 0.12f
+            cyclePos < 0.30f -> 0.15f
+            cyclePos < 0.45f -> 0.15f + ((cyclePos - 0.30f) / 0.15f) * 0.80f
+            cyclePos < 0.82f -> 0.95f
+            else -> 0.95f - ((cyclePos - 0.82f) / 0.18f) * 0.80f
+        }.coerceIn(0f, 1f)
+
+        val activeCond = if (baseIntensity >= 0.36f) biomeStorm else WeatherCondition.CLEAR
+        val gustOsc = sin(timeSec * 0.85f + x * 0.015f)
+        val windMag = when (activeCond) {
+            WeatherCondition.CLEAR -> 0.2f * gustOsc
+            WeatherCondition.RAIN -> (-1.6f + 0.9f * gustOsc) * baseIntensity
+            WeatherCondition.BLIZZARD -> (-3.4f + 1.2f * gustOsc) * baseIntensity
+            WeatherCondition.SANDSTORM -> (-2.9f + 1.8f * gustOsc) * baseIntensity
+            WeatherCondition.EMBER_WIND -> (-2.2f + 1.4f * gustOsc) * baseIntensity
+            WeatherCondition.SOLAR_GUST -> (-0.8f + 0.6f * gustOsc) * baseIntensity
+        }
+        val grip = 1f - (1f - activeCond.gripMultiplier) * baseIntensity
+        val drag = 1f + (activeCond.dragMultiplier - 1f) * baseIntensity
+        return WeatherState(
+            condition = activeCond,
+            intensity = baseIntensity,
+            windForceX = windMag,
+            gripMultiplier = grip,
+            dragMultiplier = drag
+        )
     }
 
     fun surfaceZonesInRange(fromX: Float, toX: Float): List<SurfaceZone> {

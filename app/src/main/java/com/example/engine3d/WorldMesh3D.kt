@@ -88,6 +88,7 @@ object WorldMesh3D {
 
     fun buildTrackChunk(
         mesh: MeshBuffer,
+        foliageMesh: MeshBuffer,
         shadowMesh: MeshBuffer,
         liquidMesh: MeshBuffer,
         animatedAnchors: MutableList<AnimatedPropAnchor>,
@@ -98,6 +99,7 @@ object WorldMesh3D {
         bestDistance: Long
     ) {
         mesh.clear()
+        foliageMesh.clear()
         shadowMesh.clear()
         liquidMesh.clear()
         animatedAnchors.clear()
@@ -375,10 +377,11 @@ object WorldMesh3D {
             addSurfaceZoneOverlay(mesh, terrain, zone.xStart, zone.xEnd, zone.type)
         }
 
-        // Glistening Lakes / Molten Lava Rivers alongside deep foreground valleys
+        // Glistening Lakes / Molten Lava Rivers alongside deep foreground valleys + Wet Road Puddles
         buildValleyLiquids(liquidMesh, terrain, trackType, fromX, toX)
+        buildRoadPuddles(liquidMesh, terrain, trackType, fromX, toX)
 
-        // Roadside houses, trees, soft shadows, organic rocks, foreground flora/boulders & animated anchors
+        // Roadside houses, trees, wind-swaying foliage, soft shadows, organic rocks & animated anchors
         val startProp = (((fromX / 8f).toInt()) * 8).coerceAtLeast(8)
         var px = startProp
         while (px <= toX.toInt()) {
@@ -386,6 +389,7 @@ object WorldMesh3D {
             if (terrain.bridgeAt(fx) == null) {
                 WorldProps3D.addGroundedProps(
                     mesh = mesh,
+                    foliageMesh = foliageMesh,
                     shadowMesh = shadowMesh,
                     animatedAnchors = animatedAnchors,
                     terrain = terrain,
@@ -521,6 +525,8 @@ object WorldMesh3D {
         val (col, emissive) = when (type) {
             SurfaceZoneType.ICE -> Color(0xFFBAE6FD) to 0.35f
             SurfaceZoneType.MUD -> Color(0xFF4A3122) to 0.0f
+            SurfaceZoneType.SAND -> Color(0xFFE08E45) to 0.04f
+            SurfaceZoneType.ASH -> Color(0xFF3F3F46) to 0.08f
             SurfaceZoneType.BOOST_PAD -> Color(0xFF00E5FF) to 0.92f
             SurfaceZoneType.NORMAL -> return
         }
@@ -592,6 +598,53 @@ object WorldMesh3D {
                 emissive = emissive
             )
             lx = lx1
+        }
+    }
+
+    private fun buildRoadPuddles(
+        liquidMesh: MeshBuffer,
+        terrain: TerrainEngine,
+        trackType: TrackType,
+        fromX: Float,
+        toX: Float
+    ) {
+        val (puddleColor, emissive) = when (trackType) {
+            TrackType.COUNTRYSIDE -> Color(0xFF38BDF8) to 0.16f
+            TrackType.FOREST -> Color(0xFF2DD4BF) to 0.14f
+            TrackType.ARCTIC -> Color(0xFFBAE6FD) to 0.28f
+            else -> return
+        }
+        val startP = (((fromX / 18f).toInt()) * 18).coerceAtLeast(18)
+        var px = startP
+        while (px <= toX.toInt()) {
+            val fx = px.toFloat()
+            if (terrain.bridgeAt(fx) == null && terrain.surfaceZoneAt(fx) == null && ((px * 7) % 5 == 0 || (px * 3) % 7 == 0)) {
+                val sample = terrain.sampleAt(fx)
+                if (kotlin.math.abs(sample.normalX) < 0.22f) {
+                    val segs = 3
+                    val halfLen = 1.65f
+                    val dx = (halfLen * 2f) / segs
+                    val zCenter = if ((px % 2) == 0) 0.36f else -0.32f
+                    val halfW = 0.62f
+                    for (i in 0 until segs) {
+                        val x0 = fx - halfLen + i * dx
+                        val x1 = x0 + dx
+                        val t0 = kotlin.math.sin(((i.toFloat() / segs) * PI).toFloat()).coerceAtLeast(0.45f)
+                        val t1 = kotlin.math.sin((((i + 1).toFloat() / segs) * PI).toFloat()).coerceAtLeast(0.45f)
+                        val y0 = terrain.solidTerrainHeightAt(x0) + 0.044f
+                        val y1 = terrain.solidTerrainHeightAt(x1) + 0.044f
+                        liquidMesh.addQuad(
+                            x0, y0, zCenter + halfW * t0,
+                            x1, y1, zCenter + halfW * t1,
+                            x1, y1, zCenter - halfW * t1,
+                            x0, y0, zCenter - halfW * t0,
+                            puddleColor,
+                            emissive = emissive
+                        )
+                    }
+                }
+            }
+            px += 18
         }
     }
 
@@ -734,13 +787,6 @@ object WorldMesh3D {
             }
         }
 
-        fun addVolumetricCloud(cx: Float, cy: Float, z: Float, scale: Float, cloudCol: Color, shadeCol: Color) {
-            mesh.addSphere(cx, cy - 0.35f * scale, z, 4.4f * scale, 1.25f * scale, 1.0f, 4, 8, shadeCol, 0.72f)
-            mesh.addSphere(cx - 2.4f * scale, cy + 0.15f * scale, z + 0.2f, 2.5f * scale, 1.35f * scale, 1.0f, 4, 8, cloudCol, 0.80f)
-            mesh.addSphere(cx + 0.3f * scale, cy + 0.70f * scale, z + 0.3f, 3.0f * scale, 1.70f * scale, 1.1f, 5, 9, cloudCol, 0.82f)
-            mesh.addSphere(cx + 2.7f * scale, cy + 0.18f * scale, z + 0.2f, 2.4f * scale, 1.25f * scale, 1.0f, 4, 8, cloudCol, 0.80f)
-        }
-
         when (trackType) {
             TrackType.COUNTRYSIDE, TrackType.FOREST, TrackType.CANYON -> {
                 if (nightFactor < 0.7f) {
@@ -759,17 +805,6 @@ object WorldMesh3D {
                     mesh.addSphere(26f, sunY, zSky + 4.2f, 4.1f, 4.1f, 1.2f, 6, 14, sunColor, 1.0f)
                 } else {
                     mesh.addSphere(22f, 19f, zSky + 4f, 3.3f, 3.3f, 1.0f, 6, 12, Color(0xFFE2E8F0), 1.0f)
-                }
-                val cloudCol = lerp(Color(0xFFF8FAFC), Color(0xFF475569), nightFactor)
-                val cloudShade = lerp(Color(0xFFCBD5E1), Color(0xFF1E293B), nightFactor)
-                val cloudOffsets = listOf(
-                    Triple(-34f, 16f, 1.05f),
-                    Triple(-9f, 21f, 1.20f),
-                    Triple(15f, 15f, 0.90f),
-                    Triple(43f, 20f, 1.10f)
-                )
-                for ((cx, cy, sc) in cloudOffsets) {
-                    addVolumetricCloud(cx, cy, zSky + 6f, sc, cloudCol, cloudShade)
                 }
             }
             TrackType.ARCTIC -> {
@@ -807,13 +842,71 @@ object WorldMesh3D {
                 val sunCol = lerp(Color(0xFFFF6B1A), Color(0xFF991B1B), nightFactor)
                 mesh.addSphere(24f, 15f - nightFactor * 5f, zSky + 3.5f, 7.2f, 7.2f, 0.9f, 6, 12, Color(0xFF9A3412), 0.72f)
                 mesh.addSphere(24f, 15f - nightFactor * 5f, zSky + 4.2f, 4.9f, 4.9f, 1.2f, 6, 14, sunCol, 1.0f)
-                addVolumetricCloud(-16f, 18f, zSky + 6f, 1.25f, Color(0xFF442C26), Color(0xFF271815))
             }
             TrackType.MOON -> {
                 mesh.addSphere(26f, 18f, zSky + 4f, 4.8f, 4.8f, 2.5f, 8, 16, Color(0xFF38BDF8), 0.92f)
                 mesh.addSphere(25.2f, 18.8f, zSky + 6.4f, 2.2f, 1.6f, 0.5f, 5, 10, Color(0xFF1FE074), 0.88f)
             }
         }
+    }
+
+    fun buildDriftingClouds(
+        mesh: MeshBuffer,
+        trackType: TrackType,
+        nightFactor: Float = 0f,
+        sunsetFactor: Float = 0f
+    ) {
+        mesh.clear()
+        if (trackType == TrackType.MOON || trackType == TrackType.ARCTIC) return
+        val zCloud = -48f
+
+        fun addVolumetricCloud(cx: Float, cy: Float, z: Float, scale: Float, cloudCol: Color, shadeCol: Color) {
+            mesh.addSphere(cx, cy - 0.35f * scale, z, 4.4f * scale, 1.25f * scale, 1.0f, 4, 8, shadeCol, 0.72f)
+            mesh.addSphere(cx - 2.4f * scale, cy + 0.15f * scale, z + 0.2f, 2.5f * scale, 1.35f * scale, 1.0f, 4, 8, cloudCol, 0.80f)
+            mesh.addSphere(cx + 0.3f * scale, cy + 0.70f * scale, z + 0.3f, 3.0f * scale, 1.70f * scale, 1.1f, 5, 9, cloudCol, 0.82f)
+            mesh.addSphere(cx + 2.7f * scale, cy + 0.18f * scale, z + 0.2f, 2.4f * scale, 1.25f * scale, 1.0f, 4, 8, cloudCol, 0.80f)
+        }
+
+        val (cloudCol, cloudShade) = if (trackType == TrackType.VOLCANO) {
+            Color(0xFF442C26) to Color(0xFF271815)
+        } else {
+            val baseLight = lerp(Color(0xFFF8FAFC), Color(0xFFFFB4A2), sunsetFactor * 0.55f)
+            val baseShade = lerp(Color(0xFFCBD5E1), Color(0xFF9D4EDD), sunsetFactor * 0.42f)
+            lerp(baseLight, Color(0xFF475569), nightFactor) to lerp(baseShade, Color(0xFF1E293B), nightFactor)
+        }
+
+        val cloudOffsets = listOf(
+            Triple(-34f, 16f, 1.05f),
+            Triple(-9f, 21f, 1.20f),
+            Triple(15f, 15f, 0.90f),
+            Triple(43f, 20f, 1.10f)
+        )
+        // Duplicate at +90f so a modulo-90f drift wraps seamlessly offscreen
+        for ((cx, cy, sc) in cloudOffsets) {
+            addVolumetricCloud(cx, cy, zCloud, sc, cloudCol, cloudShade)
+            addVolumetricCloud(cx + 90f, cy, zCloud, sc, cloudCol, cloudShade)
+        }
+    }
+
+    fun buildBirdMesh(mesh: MeshBuffer) {
+        mesh.clear()
+        val bodyColor = Color(0xFF0F172A)
+        val wingColor = Color(0xFF1E293B)
+        // Sleek tapered body
+        mesh.addSphere(0f, 0f, 0f, 0.16f, 0.055f, 0.055f, 3, 6, bodyColor)
+        // Left & right angled V-wings extending along Z and slightly +Y so Y-scaling flaps them cleanly
+        mesh.addTriangle(
+            0.05f, 0.02f, 0.02f,
+            -0.06f, 0.01f, 0.02f,
+            -0.10f, 0.19f, 0.34f,
+            wingColor
+        )
+        mesh.addTriangle(
+            0.05f, 0.02f, -0.02f,
+            -0.10f, 0.19f, -0.34f,
+            -0.06f, 0.01f, -0.02f,
+            wingColor
+        )
     }
 
     fun buildWindmillBladesMesh(mesh: MeshBuffer) {
