@@ -6,15 +6,20 @@ import com.example.data.AeroModule
 import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
+import com.example.data.DailyChallengeProvider
+import com.example.data.DailyChallengeSpec
 import com.example.data.DriveMode
+import com.example.data.GadgetModule
 import com.example.data.MissionType
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
 import com.example.data.RunSummaryStats
 import com.example.data.SuspensionKit
+import com.example.data.TrackCalibration
 import com.example.data.TrackType
 import com.example.data.UiState
 import com.example.data.UpgradePart
+import com.example.data.WeeklyTournamentSpec
 import com.example.data.WheelType
 import com.example.data.local.LocalGameRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +51,9 @@ class GarageViewModel(
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
+
+    private val _autoCalibrateOnStart = MutableStateFlow(true)
+    val autoCalibrateOnStart: StateFlow<Boolean> = _autoCalibrateOnStart.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -79,6 +87,92 @@ class GarageViewModel(
 
     fun clearMessage() {
         _actionMessage.value = null
+    }
+
+    fun setAutoCalibrateOnStart(enabled: Boolean) {
+        _autoCalibrateOnStart.value = enabled
+        _actionMessage.value = if (enabled) {
+            "Автокалибровка перед стартом включена"
+        } else {
+            "Ручная настройка перед стартом"
+        }
+    }
+
+    fun calibrateBuildNow(data: GarageDashboardData) {
+        val track = data.activeTrackType
+        val result = TrackCalibration.calibrateForTrack(track, data.profile, data.activeBuild)
+        if (!result.changed) {
+            _actionMessage.value = "Машина уже оптимально настроена под ${track.displayName}"
+            return
+        }
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(result.calibratedBuild)
+            _actionMessage.value = "Калибровка • ${result.summaryText}"
+        }
+    }
+
+    fun todayDailyChallenge(): DailyChallengeSpec = DailyChallengeProvider.challengeForDay()
+
+    fun prepareDailyChallengeRace(
+        data: GarageDashboardData,
+        onReady: (GarageDashboardData, DailyChallengeSpec) -> Unit
+    ) {
+        val daily = todayDailyChallenge()
+        if (!_autoCalibrateOnStart.value) {
+            onReady(data, daily)
+            return
+        }
+        val result = TrackCalibration.calibrateForTrack(daily.track, data.profile, data.activeBuild)
+        if (!result.changed) {
+            onReady(data, daily)
+            return
+        }
+        val updatedBuilds = data.builds.map { if (it.id == result.calibratedBuild.id) result.calibratedBuild else it }
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(result.calibratedBuild)
+        }
+        onReady(data.copy(builds = updatedBuilds), daily)
+    }
+
+    fun prepareTournamentRace(
+        data: GarageDashboardData,
+        tournament: WeeklyTournamentSpec,
+        onReady: (GarageDashboardData, WeeklyTournamentSpec) -> Unit
+    ) {
+        if (!_autoCalibrateOnStart.value) {
+            onReady(data, tournament)
+            return
+        }
+        val result = TrackCalibration.calibrateForTrack(tournament.trackType, data.profile, data.activeBuild)
+        if (!result.changed) {
+            onReady(data, tournament)
+            return
+        }
+        val updatedBuilds = data.builds.map { if (it.id == result.calibratedBuild.id) result.calibratedBuild else it }
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(result.calibratedBuild)
+        }
+        onReady(data.copy(builds = updatedBuilds), tournament)
+    }
+
+    fun prepareAndStartRace(
+        data: GarageDashboardData,
+        onReady: (GarageDashboardData) -> Unit
+    ) {
+        if (!_autoCalibrateOnStart.value) {
+            onReady(data)
+            return
+        }
+        val result = TrackCalibration.calibrateForTrack(data.activeTrackType, data.profile, data.activeBuild)
+        if (!result.changed) {
+            onReady(data)
+            return
+        }
+        val updatedBuilds = data.builds.map { if (it.id == result.calibratedBuild.id) result.calibratedBuild else it }
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(result.calibratedBuild)
+        }
+        onReady(data.copy(builds = updatedBuilds))
     }
 
     fun selectBuild(buildId: Long) {
@@ -228,9 +322,41 @@ class GarageViewModel(
         }
     }
 
+    fun selectOrUnlockGadget(profile: PlayerProfile, build: CustomBuild, gadget: GadgetModule) {
+        val key = "gadget:${gadget.id}"
+        viewModelScope.launch {
+            if (key in profile.unlockedModules || gadget.unlockCost == 0L) {
+                repository.updateBuildConfiguration(build.copy(gadgetId = gadget.id))
+            } else {
+                if (profile.coins < gadget.unlockCost) {
+                    _actionMessage.value = "Need ${gadget.unlockCost - profile.coins} more coins for ${gadget.displayName}"
+                    return@launch
+                }
+                if (repository.unlockModule(key, gadget.unlockCost)) {
+                    repository.updateBuildConfiguration(build.copy(gadgetId = gadget.id))
+                    _actionMessage.value = "${gadget.displayName} установлен!"
+                }
+            }
+        }
+    }
+
     fun updatePaint(build: CustomBuild, paintHex: String) {
         viewModelScope.launch {
             repository.updateBuildConfiguration(build.copy(paintHex = paintHex))
+        }
+    }
+
+    fun updateExhaustFlame(build: CustomBuild, exhaustFlameHex: String) {
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(build.copy(exhaustFlameHex = exhaustFlameHex))
+            _actionMessage.value = "Цвет пламени выхлопа обновлён"
+        }
+    }
+
+    fun updateNeonGlow(build: CustomBuild, neonGlowHex: String) {
+        viewModelScope.launch {
+            repository.updateBuildConfiguration(build.copy(neonGlowHex = neonGlowHex))
+            _actionMessage.value = "Неоновая подсветка днища обновлена"
         }
     }
 

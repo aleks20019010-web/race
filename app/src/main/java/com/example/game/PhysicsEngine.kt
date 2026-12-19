@@ -6,11 +6,13 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.GadgetModule
 import com.example.data.SuspensionKit
 import com.example.data.TrackType
 import com.example.data.WheelType
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -95,12 +97,37 @@ data class RaceHudSnapshot(
     val wheelSlipFraction: Float = 0f,
     val isSkiddingBrake: Boolean = false,
     val isBoggedDown: Boolean = false,
-    val endReason: String? = null
+    val ghostDeltaMeters: Int? = null,
+    val endReason: String? = null,
+    val chestsEarned: Int = 0,
+    val dailyTargetMeters: Long = 0L,
+    val dailyGoalCompleted: Boolean = false,
+    val dailyModifierLabel: String? = null,
+    val gadgetId: String = GadgetModule.NONE.id,
+    val gadgetCooldownFraction: Float = 0f,
+    val gadgetReady: Boolean = false,
+    val duelMode: Boolean = false,
+    val duelRivalName: String? = null,
+    val duelDeltaMeters: Int? = null,
+    val duelWon: Boolean = false,
+    val landingAngleDeltaDeg: Float? = null,
+    val lookaheadRelHeights: List<Float> = emptyList(),
+    val lookaheadZones: List<SurfaceZoneType> = emptyList()
+)
+
+data class AiRivalSpec(
+    val name: String,
+    val chassisType: ChassisType,
+    val wheelType: WheelType,
+    val paintHex: String
 )
 
 class PhysicsEngine(
     val build: CustomBuild,
-    val trackType: TrackType
+    val trackType: TrackType,
+    val ghostRecord: com.example.data.GhostRunRecord? = null,
+    val dailyChallenge: com.example.data.DailyChallengeSpec? = null,
+    val duelMode: Boolean = false
 ) {
     val chassisType: ChassisType = ChassisType.fromId(build.chassisId)
     val wheelType: WheelType = WheelType.fromId(build.wheelId)
@@ -108,6 +135,7 @@ class PhysicsEngine(
     val aeroModule: AeroModule = AeroModule.fromId(build.aeroId)
     val suspensionKit: SuspensionKit = SuspensionKit.fromId(build.suspensionKitId)
     val boostModule: BoostModule = BoostModule.fromId(build.boostModId)
+    val gadgetModule: GadgetModule = GadgetModule.fromId(build.gadgetId)
 
     val terrain = TerrainEngine(trackType)
 
@@ -121,6 +149,17 @@ class PhysicsEngine(
     private val fuelSecondsTotal = chassisType.baseFuelSeconds * (1f + (build.fuelTankLevel - 1) * 0.12f)
     private val nitroPowerFactor = (1f + (build.nitroLevel - 1) * 0.12f) * boostModule.nitroMultiplier
     private val nitroRechargeRate = 0.075f * (1f + (build.nitroLevel - 1) * 0.10f) * boostModule.nitroMultiplier
+    private val customExhaustFlameColor: Color = try {
+        val clean = build.exhaustFlameHex.removePrefix("#")
+        val value = clean.toLong(16)
+        when (clean.length) {
+            6 -> Color(0xFF000000L or value)
+            8 -> Color(value)
+            else -> Color(0xFF00E5FF)
+        }
+    } catch (_: Exception) {
+        Color(0xFF00E5FF)
+    }
 
     // Chassis rigid-body state (world X right, Y up, angle CCW radians)
     var x = 2.0f
@@ -215,11 +254,99 @@ class PhysicsEngine(
     var currentSurfaceZone: SurfaceZoneType = SurfaceZoneType.NORMAL
         private set
 
+    // Ghost rival tracking & recording
+    val recordedGhostFrames = mutableListOf<com.example.data.GhostFrame>()
+    private var nextGhostSampleTime = 0f
+    var ghostPose: com.example.data.GhostFrame? = ghostRecord?.sampleAt(0f)
+        private set
+
+    // Collapsible old-bridge planks, gadget state, AI Duel rival, & procedural triggers
+    val collapsedPlanks = HashSet<Long>()
+    var chestsEarned = 0
+        private set
+    var dailyGoalCompleted = false
+        private set
+    var gadgetCooldown = 0f
+        private set
+    private val thrusterCooldownMax = 2.4f
+
+    val aiRivalSpec: AiRivalSpec? = if (duelMode) {
+        when (trackType) {
+            TrackType.COUNTRYSIDE -> AiRivalSpec("Байкер Макс", ChassisType.BAJA, WheelType.MONSTER_KNOBBY, "#38BDF8")
+            TrackType.FOREST -> AiRivalSpec("Лесник Вольф", ChassisType.QUAD, WheelType.MONSTER_KNOBBY, "#A855F7")
+            TrackType.CANYON -> AiRivalSpec("Барон Дюны", ChassisType.RALLY, WheelType.ALL_TERRAIN, "#FF3B5C")
+            TrackType.ARCTIC -> AiRivalSpec("Йети Кай", ChassisType.MONSTER, WheelType.ARCTIC_SPIKED, "#00E5FF")
+            TrackType.VOLCANO -> AiRivalSpec("Магма Рей", ChassisType.SUPERCAR, WheelType.MONSTER_KNOBBY, "#FFC82C")
+            TrackType.MOON -> AiRivalSpec("Орбита X", ChassisType.LUNAR, WheelType.GYRO_NEON, "#1FE074")
+            else -> AiRivalSpec("Кибер Синт", ChassisType.SUPERCAR, WheelType.GYRO_NEON, "#00FFFF")
+        }
+    } else null
+
+    var aiX = 4.5f
+    var aiY = terrain.heightAt(4.5f) + 0.85f
+    var aiVx = 0f
+    var aiAngle = 0f
+    var aiWheelRot = 0f
+    var aiBoostTimer = 0f
+    var aiNitroActive = false
+    var duelWon = false
+        private set
+    @Volatile var pendingSmashAudio = 0
+        private set
+    @Volatile var pendingSpringAudio = 0
+        private set
+    @Volatile var pendingCoinAudio = 0
+        private set
+    @Volatile var pendingImpactHaptic = 0f
+        private set
+
+    fun consumeAudioTriggers(): Triple<Int, Int, Int> {
+        val s = pendingSmashAudio
+        val sp = pendingSpringAudio
+        val c = pendingCoinAudio
+        pendingSmashAudio = 0
+        pendingSpringAudio = 0
+        pendingCoinAudio = 0
+        return Triple(s, sp, c)
+    }
+
+    fun consumeHapticImpact(): Float {
+        val impact = pendingImpactHaptic
+        pendingImpactHaptic = 0f
+        return impact
+    }
+
+    fun buildGhostRunRecord(): com.example.data.GhostRunRecord {
+        return com.example.data.GhostRunRecord(
+            trackId = trackType.id,
+            chassisId = build.chassisId,
+            wheelId = build.wheelId,
+            paintHex = build.paintHex,
+            distanceMeters = maxDistance.toLong().coerceAtLeast(0L),
+            frames = recordedGhostFrames.toList()
+        )
+    }
+
     // Controls
     var gasPressed = false
     var brakePressed = false
     var nitroPressed = false
     var paused = false
+
+    fun triggerGadget() {
+        if (paused || crashed || endReason != null) return
+        if (gadgetModule != GadgetModule.THRUSTER_JUMP || gadgetCooldown > 0f) return
+        gadgetCooldown = thrusterCooldownMax
+        vy = max(vy, 0f) + 8.4f
+        vx += 1.6f
+        y += 0.08f
+        landingShake = max(landingShake, 0.24f)
+        pendingSpringAudio++
+        pendingImpactHaptic = max(pendingImpactHaptic, 0.65f)
+        spawnBurst(x, y - 0.35f, Color(0xFF00E5FF), 16)
+        spawnBurst(x, y - 0.40f, Color(0xFFFF6B1A), 10)
+        popups.add(FloatingPopup(x, y + 1.3f, "РЕАКТИВНЫЙ ПРЫЖОК!", Color(0xFF00E5FF), 1.0f))
+    }
 
     init {
         ensureTerrainGeneratedAhead()
@@ -292,13 +419,52 @@ class PhysicsEngine(
 
     private fun stepPhysics(dt: Float) {
         elapsedTimeSec += dt
-        val weather = terrain.computeWeatherState(x, elapsedTimeSec)
+        val mod = dailyChallenge?.modifier
+        val effectiveGravity = trackType.gravity * (mod?.gravityScale ?: 1f)
+        val baseWeather = terrain.computeWeatherState(x, elapsedTimeSec)
+        val weather = if (mod != null) {
+            val forcedCond = mod.forcedWeather ?: baseWeather.condition
+            val intensity = if (mod.forcedWeather != null) max(baseWeather.intensity, 0.78f) else baseWeather.intensity
+            baseWeather.copy(
+                condition = forcedCond,
+                intensity = intensity,
+                windForceX = baseWeather.windForceX + mod.windBoost
+            )
+        } else {
+            baseWeather
+        }
         currentWeatherState = weather
+        if (elapsedTimeSec >= nextGhostSampleTime && recordedGhostFrames.size < 4000) {
+            recordedGhostFrames.add(com.example.data.GhostFrame(elapsedTimeSec, x, y, angle))
+            nextGhostSampleTime = elapsedTimeSec + 0.15f
+        }
+        ghostPose = ghostRecord?.sampleAt(elapsedTimeSec)
+        if (duelMode) {
+            stepAiRival(dt)
+        }
+
+        // Rickety older bridges (odd IDs) shed planks behind the car as it crosses
+        val activeBridge = terrain.bridgeAt(x)
+        if (activeBridge != null && activeBridge.id % 2 == 1) {
+            val planks = 14
+            val span = activeBridge.xEnd - activeBridge.xStart
+            val step = span / planks
+            for (i in 1 until planks - 1) {
+                val px = activeBridge.xStart + (i + 0.5f) * step
+                if (px < x - 1.35f) {
+                    val key = activeBridge.id * 100L + i
+                    if (collapsedPlanks.add(key)) {
+                        val py = activeBridge.deckYAt(px)
+                        spawnBridgePlankFall(px, py)
+                    }
+                }
+            }
+        }
 
         if (crashed) {
             crashDelayTimer += dt
             vx *= (1f - 3.5f * dt).coerceAtLeast(0f)
-            vy -= trackType.gravity * dt
+            vy -= effectiveGravity * dt
             x += vx * dt
             y += vy * dt
             val groundHere = terrain.heightAt(x) + 0.35f
@@ -323,7 +489,7 @@ class PhysicsEngine(
                 effectiveGas -> 1.12f
                 else -> 0.40f
             }
-            fuelRemaining = (fuelRemaining - dt * burnMultiplier).coerceAtLeast(0f)
+            fuelRemaining = (fuelRemaining - dt * burnMultiplier * (mod?.fuelBurnScale ?: 1f)).coerceAtLeast(0f)
         }
 
         if (effectiveNitro) {
@@ -360,6 +526,7 @@ class PhysicsEngine(
 
         if (boostPadTimer > 0f) boostPadTimer = (boostPadTimer - dt).coerceAtLeast(0f)
         if (boostPadCooldown > 0f) boostPadCooldown = (boostPadCooldown - dt).coerceAtLeast(0f)
+        if (gadgetCooldown > 0f) gadgetCooldown = (gadgetCooldown - dt).coerceAtLeast(0f)
         if (landingShake > 0f) landingShake = (landingShake - dt * 2.8f).coerceAtLeast(0f)
         if (magnetTimer > 0f) magnetTimer = (magnetTimer - dt).coerceAtLeast(0f)
         if (shieldTimer > 0f) shieldTimer = (shieldTimer - dt).coerceAtLeast(0f)
@@ -411,7 +578,6 @@ class PhysicsEngine(
             boostPadCooldown = 1.8f
             boostsHitCount++
             spawnBurst(x, y - 0.1f, Color(0xFF00E5FF), 10)
-            popups.add(FloatingPopup(x, y + 1.2f, "BOOST PAD!", Color(0xFF00E5FF), 1.0f))
         }
 
         // Mud & soft sand wheel sinkage
@@ -425,13 +591,13 @@ class PhysicsEngine(
         mudSinkDepth += (targetSink - mudSinkDepth) * (1f - kotlin.math.exp(-7f * dt))
 
         var totalFx = 0f
-        var totalFy = -trackType.gravity * mass
+        var totalFy = -effectiveGravity * mass
         var totalTorque = 0f
 
         val springK = 135f * mass * suspensionKit.springScale * suspensionFactor
         val dampingK = 15.5f * mass * suspensionKit.dampingScale * suspensionFactor
         val maxSpeedMs = (chassisType.maxSpeedKmh / 3.6f) * wheelType.speedMultiplier *
-            (1f + (build.engineLevel - 1) * 0.052f)
+            (1f + (build.engineLevel - 1) * 0.052f) * (mod?.speedScale ?: 1f)
 
         val tireCompat = computeTireSurfaceCompat(activeZone, weather, onPuddle)
         val puddleGrip = when {
@@ -446,8 +612,9 @@ class PhysicsEngine(
                 activeZone.gripMultiplier *
                 weather.gripMultiplier *
                 puddleGrip *
-                tireCompat
-            ).coerceIn(0.18f, 1.65f)
+                tireCompat *
+                (mod?.gripScale ?: 1f)
+            ).coerceIn(0.18f, 1.85f)
         val grip = effectiveGripRatio
 
         var frameSlipAccum = 0f
@@ -557,7 +724,7 @@ class PhysicsEngine(
             val altitudeAboveGround = (y - terrain.heightAt(x)).coerceAtLeast(0f)
             val altFade = (1f - altitudeAboveGround / chassisType.maxLiftAltitudeMeters.coerceAtLeast(0.5f)).coerceIn(0f, 1f)
             val speedFactor = (abs(vx) / 22f).coerceIn(0.25f, 1f)
-            totalFy += trackType.gravity * mass * chassisType.airLiftMaxRatio * altFade * speedFactor
+            totalFy += effectiveGravity * mass * chassisType.airLiftMaxRatio * altFade * speedFactor
         }
         // Volcanic thermal ember updrafts & weather gusts mid-air
         if (airborne && weather.condition == WeatherCondition.EMBER_WIND) {
@@ -591,7 +758,7 @@ class PhysicsEngine(
                 wheeliePulseTimer += dt
                 if (wheeliePulseTimer >= 0.85f) {
                     wheeliePulseTimer = 0f
-                    triggerStunt(85L, "WHEELIE", Color(0xFF1FE074), y + 1.3f)
+                    registerSilentCombo(85L)
                 }
             } else {
                 wheeliePulseTimer = 0f
@@ -602,11 +769,25 @@ class PhysicsEngine(
             if (wasAirborne && (currentAirTime >= 0.35f || vy < -7.2f)) {
                 spawnBurst(rearWheelX, rearWheelY - wheelR * 0.7f, trackType.groundCap, 6)
                 spawnBurst(frontWheelX, frontWheelY - wheelR * 0.7f, trackType.groundCap, 6)
-                // Metallic undercarriage sparks & camera shake on hard landings
+                // Metallic undercarriage sparks, camera shake, & tactile haptic bump on hard landings
                 if (vy < -6.8f || currentAirTime >= 0.65f) {
                     landingShake = (abs(vy) / 14f).coerceIn(0.18f, 0.75f)
+                    pendingImpactHaptic = max(pendingImpactHaptic, landingShake)
                     spawnBurst(x, y - 0.15f, Color(0xFFFFD166), 8)
                     spawnBurst(x + 0.25f, y - 0.15f, Color(0xFFFF6B1A), 6)
+                }
+            }
+            if (wasAirborne && currentAirTime >= 0.4f) {
+                val lookSample = terrain.sampleAt(x)
+                val slopeRad = atan2(lookSample.slope, 1f)
+                var diff = angle - slopeRad
+                while (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+                while (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+                val landDeg = abs(diff * (180f / PI.toFloat()))
+                if (landDeg < 20f) {
+                    val isBoostDrone = gadgetModule == GadgetModule.BOOST_DRONE
+                    nitroCharge = (nitroCharge + (if (isBoostDrone) 0.45f else 0.30f)).coerceAtMost(1f)
+                    triggerStunt(150L, if (isBoostDrone) "БОУСТ-ДРОН • ИДЕАЛЬНО" else "ИДЕАЛЬНОЕ ПРИЗЕМЛЕНИЕ", Color(0xFF00E5FF), y + 1.4f)
                 }
             }
             if (wasAirborne && currentAirTime >= 0.72f) {
@@ -697,17 +878,25 @@ class PhysicsEngine(
 
         if (x > maxDistance) {
             maxDistance = x
+            if (dailyChallenge != null && !dailyGoalCompleted && maxDistance >= dailyChallenge.targetMeters) {
+                dailyGoalCompleted = true
+                popups.add(FloatingPopup(x, y + 1.8f, "ИСПЫТАНИЕ ДНЯ!", Color(0xFFFFC82C), 1.6f))
+                spawnBurst(x, y + 1.2f, Color(0xFFFFC82C), 18)
+            }
             while (maxDistance >= nextCheckpointMeters) {
-                coinsCollected += 300L
+                chestsEarned++
+                val chestCoins = 450L + ((nextCheckpointMeters / 500L) % 4L) * 120L
+                coinsCollected += 300L + chestCoins
                 fuelRemaining = (fuelRemaining + fuelSecondsTotal * 0.35f).coerceAtMost(fuelSecondsTotal)
+                nitroCharge = (nitroCharge + 0.25f).coerceAtMost(1f)
                 if (!summitAwarded && nextCheckpointMeters >= trackType.summitDistanceMeters) {
                     summitAwarded = true
                     coinsCollected += 2500L
-                    checkpointBannerText = "${trackType.displayName.uppercase()} SUMMIT! +2,500"
-                    spawnBurst(x, y + 1.0f, Color(0xFFFFC82C), 18)
+                    checkpointBannerText = "${trackType.displayName.uppercase()} SUMMIT! +${2800L + chestCoins}"
+                    spawnBurst(x, y + 1.0f, Color(0xFFFFC82C), 20)
                 } else {
-                    checkpointBannerText = "${nextCheckpointMeters}M CHECKPOINT! +300 & +FUEL"
-                    spawnBurst(x, y + 0.8f, Color(0xFF00E5FF), 14)
+                    checkpointBannerText = "${nextCheckpointMeters}M CHECKPOINT! +${300L + chestCoins} & СУНДУК"
+                    spawnBurst(x, y + 0.8f, Color(0xFF00E5FF), 16)
                 }
                 checkpointBannerTimer = 2.8f
                 nextCheckpointMeters += 500L
@@ -716,17 +905,27 @@ class PhysicsEngine(
 
         val coinMult = if (doubleCoinsTimer > 0f) 2L else 1L
         val pickupRadiusSq = 1.52f * 1.52f
-        val magnetRadiusSq = 9.5f * 9.5f
+        val magnetRadiusSq = when {
+            magnetTimer > 0f -> 9.5f * 9.5f
+            gadgetModule == GadgetModule.MAGNET_COIL || gadgetModule == GadgetModule.LOOT_DRONE -> 12.0f * 12.0f
+            else -> 0f
+        }
+        val pullSpeed = if (magnetTimer > 0f) 22f else 15f
         for (coin in coins) {
             if (!coin.collected) {
                 val dx = x - coin.x
                 val dy = y - coin.y
                 val distSq = dx * dx + dy * dy
-                if (magnetTimer > 0f && distSq in pickupRadiusSq..magnetRadiusSq) {
-                    val dist = sqrt(distSq).coerceAtLeast(0.1f)
-                    val pull = (22f * dt).coerceAtMost(dist)
-                    coin.x += (dx / dist) * pull
-                    coin.y += (dy / dist) * pull
+                if (magnetRadiusSq > 0f && distSq <= magnetRadiusSq) {
+                    val dist = sqrt(distSq).coerceAtLeast(0.001f)
+                    val pull = (pullSpeed * dt).coerceAtMost(dist)
+                    if (dist <= pull) {
+                        coin.x = x
+                        coin.y = y
+                    } else {
+                        coin.x += (dx / dist) * pull
+                        coin.y += (dy / dist) * pull
+                    }
                 }
                 val ndx = coin.x - x
                 val ndy = coin.y - y
@@ -734,10 +933,8 @@ class PhysicsEngine(
                     coin.collected = true
                     val earned = coin.value * coinMult
                     coinsCollected += earned
+                    pendingCoinAudio++
                     spawnBurst(coin.x, coin.y, Color(0xFFFFC82C), 8)
-                    if (earned >= 100L) {
-                        popups.add(FloatingPopup(coin.x, coin.y + 0.6f, "+$earned", Color(0xFFFFC82C), 0.9f))
-                    }
                 }
             }
         }
@@ -749,7 +946,6 @@ class PhysicsEngine(
                     fuel.collected = true
                     fuelRemaining = fuelSecondsTotal
                     spawnBurst(fuel.x, fuel.y, Color(0xFF1FE074), 12)
-                    popups.add(FloatingPopup(fuel.x, fuel.y + 0.8f, "FULL FUEL!", Color(0xFF1FE074), 1.2f))
                 }
             }
         }
@@ -764,23 +960,21 @@ class PhysicsEngine(
                         PowerUpType.MAGNET -> {
                             magnetTimer = powerUp.type.durationSeconds
                             spawnBurst(powerUp.x, powerUp.y, Color(0xFFFFC82C), 14)
-                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "COIN MAGNET!", Color(0xFFFFC82C), 1.3f))
                         }
                         PowerUpType.SHIELD -> {
                             shieldTimer = powerUp.type.durationSeconds
                             spawnBurst(powerUp.x, powerUp.y, Color(0xFF00E5FF), 14)
-                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "FLIP SHIELD!", Color(0xFF00E5FF), 1.3f))
                         }
                         PowerUpType.DOUBLE_COINS -> {
                             doubleCoinsTimer = powerUp.type.durationSeconds
                             spawnBurst(powerUp.x, powerUp.y, Color(0xFF1FE074), 14)
-                            popups.add(FloatingPopup(powerUp.x, powerUp.y + 0.9f, "2X COINS!", Color(0xFF1FE074), 1.3f))
                         }
                     }
                 }
             }
         }
-        val crateHitHalfX = (chassisType.chassisWidth * 0.52f).coerceAtLeast(1.38f)
+        val hasRam = gadgetModule == GadgetModule.HEAVY_RAM
+        val crateHitHalfX = (chassisType.chassisWidth * 0.52f).coerceAtLeast(1.38f) + (if (hasRam) 0.30f else 0f)
         val crateHitHalfY = (chassisType.chassisHeight * 0.92f).coerceAtLeast(1.18f)
         for (crate in crates) {
             if (!crate.smashed) {
@@ -789,18 +983,54 @@ class PhysicsEngine(
                 if (abs(dx) < crateHitHalfX && abs(dy) < crateHitHalfY) {
                     crate.smashed = true
                     cratesSmashedCount++
-                    vx *= 0.93f
-                    landingShake = max(landingShake, 0.28f)
-                    if (crate.isNitroBarrel) {
-                        boostsHitCount++
-                        nitroCharge = (nitroCharge + 0.35f).coerceAtMost(1f)
-                        spawnBurst(crate.x, crate.y, Color(0xFF00E5FF), 14)
-                        spawnCrateDebris(crate.x, crate.y, isNitroBarrel = true)
-                        triggerStunt(100L, "NITRO BARREL", Color(0xFF00E5FF), crate.y + 0.8f)
-                    } else {
-                        spawnBurst(crate.x, crate.y, Color(0xFFD97706), 12)
-                        spawnCrateDebris(crate.x, crate.y, isNitroBarrel = false)
-                        triggerStunt(50L, "SMASH", Color(0xFFFFC82C), crate.y + 0.8f)
+                    if (hasRam && crate.kind != ObstacleKind.TIRE_SPRING) {
+                        coinsCollected += 60L
+                    }
+                    when (crate.kind) {
+                        ObstacleKind.NITRO_BARREL -> {
+                            vx *= if (hasRam) 1.02f else 0.95f
+                            landingShake = max(landingShake, 0.28f)
+                            boostsHitCount++
+                            nitroCharge = (nitroCharge + 0.35f).coerceAtMost(1f)
+                            pendingSmashAudio++
+                            spawnBurst(crate.x, crate.y, Color(0xFF00E5FF), 14)
+                            spawnCrateDebris(crate.x, crate.y, isNitroBarrel = true)
+                            registerSilentCombo(100L)
+                        }
+                        ObstacleKind.BARRICADE -> {
+                            vx *= if (hasRam) 1.02f else if (effectiveNitro) 0.97f else 0.89f
+                            landingShake = max(landingShake, 0.36f)
+                            pendingSmashAudio++
+                            spawnBurst(crate.x, crate.y, if (hasRam) Color(0xFFFFD166) else Color(0xFFFF6B1A), 16)
+                            spawnCrateDebris(crate.x, crate.y, isNitroBarrel = false)
+                            registerSilentCombo(if (hasRam) 140L else 80L)
+                        }
+                        ObstacleKind.BOULDER -> {
+                            vx *= if (hasRam) 1.01f else if (effectiveNitro) 0.94f else 0.85f
+                            if (!hasRam) vy = max(vy, 2.2f)
+                            landingShake = max(landingShake, 0.44f)
+                            pendingSmashAudio++
+                            spawnBurst(crate.x, crate.y, if (hasRam) Color(0xFFFFD166) else trackType.groundCap, 16)
+                            spawnRockDebris(crate.x, crate.y)
+                            registerSilentCombo(if (hasRam) 180L else 120L)
+                        }
+                        ObstacleKind.TIRE_SPRING -> {
+                            vy = max(vy, 8.6f)
+                            vx = max(vx + 3.2f, 9.5f)
+                            landingShake = max(landingShake, 0.25f)
+                            boostsHitCount++
+                            pendingSpringAudio++
+                            spawnBurst(crate.x, crate.y, Color(0xFFFFC82C), 14)
+                            registerSilentCombo(90L)
+                        }
+                        ObstacleKind.WOOD_CRATE -> {
+                            vx *= if (hasRam) 1.02f else 0.93f
+                            landingShake = max(landingShake, 0.28f)
+                            pendingSmashAudio++
+                            spawnBurst(crate.x, crate.y, if (hasRam) Color(0xFFFFD166) else Color(0xFFD97706), 14)
+                            spawnCrateDebris(crate.x, crate.y, isNitroBarrel = false)
+                            registerSilentCombo(if (hasRam) 110L else 50L)
+                        }
                     }
                 }
             }
@@ -824,16 +1054,19 @@ class PhysicsEngine(
                 vy = 5.4f
                 angularVel = if (sinA > 0f) -5.5f else 5.5f
                 landingShake = 0.45f
+                pendingImpactHaptic = 0.95f
                 spawnBurst(headWorldX, headWorldY, Color(0xFF00E5FF), 18)
                 popups.add(FloatingPopup(x, y + 1.4f, "SHIELD SAVED!", Color(0xFF00E5FF), 1.4f))
             } else if (aeroModule.rollProtection && abs(vy) < 3.6f && cosA > -0.78f) {
                 // Roll cage bounces the vehicle upright slightly
                 vy = 2.6f
                 angularVel = if (sinA > 0f) -3.4f else 3.4f
+                pendingImpactHaptic = max(pendingImpactHaptic, 0.45f)
                 spawnBurst(headWorldX, headWorldY, Color(0xFF00E5FF), 8)
             } else {
                 crashed = true
                 crashDelayTimer = 0f
+                pendingImpactHaptic = 1.0f
                 spawnBurst(headWorldX, headWorldY, Color(0xFFFF3B5C), 16)
                 popups.add(FloatingPopup(x, y + 1.4f, "DRIVER DOWN!", Color(0xFFFF3B5C), 1.4f))
             }
@@ -884,7 +1117,7 @@ class PhysicsEngine(
                         radius = 0.21f,
                         life = 0.30f,
                         maxLife = 0.30f,
-                        color = Color(0xFF00E5FF)
+                        color = customExhaustFlameColor
                     )
                 )
             } else if (effectiveGas) {
@@ -901,26 +1134,29 @@ class PhysicsEngine(
                         color = if (isBackfire) Color(0xFFFF6B1A) else Color(0xFFCBD5E1)
                     )
                 )
-            } else if (isHardBraking && Math.random() < 0.35) {
-                particles.add(
-                    Particle(
-                        x = if (frontGrounded) frontWheelX else rearWheelX,
-                        y = (if (frontGrounded) frontWheelY else rearWheelY) - wheelR * 0.5f,
-                        vx = -vx * 0.25f + (Math.random().toFloat() - 0.5f) * 2.5f,
-                        vy = 1.4f + Math.random().toFloat() * 1.8f,
-                        radius = 0.08f,
-                        life = 0.22f,
-                        maxLife = 0.22f,
-                        color = Color(0xFFFFB74D)
+            } else if (isHardBraking && Math.random() < 0.65) {
+                repeat(2) {
+                    particles.add(
+                        Particle(
+                            x = if (frontGrounded) frontWheelX else rearWheelX,
+                            y = (if (frontGrounded) frontWheelY else rearWheelY) - wheelR * 0.5f,
+                            vx = -vx * 0.30f + (Math.random().toFloat() - 0.5f) * 3.8f,
+                            vy = 1.8f + Math.random().toFloat() * 2.8f,
+                            radius = 0.085f,
+                            life = 0.26f,
+                            maxLife = 0.26f,
+                            color = if (Math.random() < 0.5) Color(0xFFFFF59D) else Color(0xFFFF9E00)
+                        )
                     )
-                )
+                }
             }
             val spinningSpray = abs(wheelSlipRatio) > 0.22f
-            if ((rearGrounded || frontGrounded) && ((abs(vx) > 2.0f && (effectiveGas || effectiveBrake)) || spinningSpray || (onPuddle && abs(vx) > 4f))) {
+            val onWaterPuddle = onPuddle && abs(vx) > 2.5f
+            if ((rearGrounded || frontGrounded) && ((abs(vx) > 2.0f && (effectiveGas || effectiveBrake)) || spinningSpray || onWaterPuddle)) {
                 val isSkidSmoke = isSkiddingBrake || (effectiveBrake && abs(vx) > 4.5f) || (effectiveGas && activeZone != SurfaceZoneType.NORMAL)
                 val sprayColor = when {
-                    onPuddle -> Color(0xFF7DD3FC)
-                    activeZone == SurfaceZoneType.ICE -> Color(0xFFE0F2FE)
+                    onWaterPuddle -> if (Math.random() < 0.45) Color(0xFFE0F2FE) else Color(0xFF38BDF8)
+                    activeZone == SurfaceZoneType.ICE || trackType == TrackType.ARCTIC -> if (Math.random() < 0.5) Color(0xFFF8FAFC) else Color(0xFFBAE6FD)
                     activeZone == SurfaceZoneType.MUD -> Color(0xFF5C4033)
                     activeZone == SurfaceZoneType.SAND -> Color(0xFFE06D3B)
                     activeZone == SurfaceZoneType.ASH -> Color(0xFF57534E)
@@ -929,18 +1165,38 @@ class PhysicsEngine(
                 }
                 val wheelSrcX = if (rearGrounded) rearWheelX else frontWheelX
                 val wheelSrcY = (if (rearGrounded) rearWheelY else frontWheelY) - wheelR * 0.72f
-                val sprayCount = if (spinningSpray || onPuddle) 2 else 1
-                repeat(sprayCount) {
+                val sprayCount = when {
+                    onWaterPuddle -> 4
+                    spinningSpray || activeZone == SurfaceZoneType.ICE -> 3
+                    else -> 1
+                }
+                repeat(sprayCount) { i ->
+                    val waterLift = if (onWaterPuddle) (1.2f + (i % 3) * 0.85f) else 0f
+                    particles.add(
+                        Particle(
+                            x = wheelSrcX + (if (onWaterPuddle && i % 2 == 1) 0.35f else 0f),
+                            y = wheelSrcY,
+                            vx = -vx * (if (onWaterPuddle) 0.18f else 0.35f) - abs(wheelSlipRatio) * 4.5f + (Math.random().toFloat() - 0.5f) * 3.0f,
+                            vy = 2.0f + waterLift + abs(wheelSlipRatio) * 2.8f + Math.random().toFloat() * 2.2f,
+                            radius = if (onWaterPuddle) 0.15f else if (spinningSpray || isSkidSmoke) 0.17f else 0.10f,
+                            life = if (onWaterPuddle) 0.42f else if (isSkidSmoke) 0.44f else 0.32f,
+                            maxLife = if (onWaterPuddle) 0.42f else if (isSkidSmoke) 0.44f else 0.32f,
+                            color = sprayColor
+                        )
+                    )
+                }
+                // High-speed gravel / wheelspin sparks
+                if (spinningSpray && activeZone != SurfaceZoneType.MUD && !onWaterPuddle && Math.random() < 0.45) {
                     particles.add(
                         Particle(
                             x = wheelSrcX,
-                            y = wheelSrcY,
-                            vx = -vx * 0.35f - abs(wheelSlipRatio) * 4.5f + (Math.random().toFloat() - 0.5f) * 2.4f,
-                            vy = 1.8f + abs(wheelSlipRatio) * 2.6f + Math.random().toFloat() * 1.9f,
-                            radius = if (spinningSpray || onPuddle) 0.17f else if (isSkidSmoke) 0.15f else 0.10f,
-                            life = if (isSkidSmoke) 0.44f else 0.32f,
-                            maxLife = if (isSkidSmoke) 0.44f else 0.32f,
-                            color = sprayColor
+                            y = wheelSrcY + 0.08f,
+                            vx = -vx * 0.25f + (Math.random().toFloat() - 0.5f) * 4.2f,
+                            vy = 2.4f + Math.random().toFloat() * 2.4f,
+                            radius = 0.075f,
+                            life = 0.20f,
+                            maxLife = 0.20f,
+                            color = Color(0xFFFFD166)
                         )
                     )
                 }
@@ -958,6 +1214,59 @@ class PhysicsEngine(
         camZoom += (targetZoom - camZoom) * (1f - kotlin.math.exp(-3.0f * dt))
     }
 
+    private fun stepAiRival(dt: Float) {
+        val spec = aiRivalSpec ?: return
+        val sample = terrain.sampleAt(aiX)
+        val zone = terrain.surfaceZoneAt(aiX)?.type ?: SurfaceZoneType.NORMAL
+        if (zone == SurfaceZoneType.BOOST_PAD && aiBoostTimer <= 0f) {
+            aiBoostTimer = 1.25f
+        }
+        if (aiBoostTimer > 0f) {
+            aiBoostTimer = (aiBoostTimer - dt).coerceAtLeast(0f)
+        }
+        aiNitroActive = aiBoostTimer > 0f
+
+        val basePace = 14.5f + trackType.ordinal * 0.85f + (elapsedTimeSec * 0.04f).coerceAtMost(3.0f)
+        val gap = x - aiX
+        val rubberBand = when {
+            gap > 14f -> ((gap - 14f) * 0.20f).coerceIn(0f, 5.5f)
+            gap < -18f -> -2.2f
+            else -> 0f
+        }
+        val slopePenalty = (sample.slope * 5.2f).coerceIn(-3.0f, 4.5f)
+        val surfaceFactor = when (zone) {
+            SurfaceZoneType.MUD -> 0.78f
+            SurfaceZoneType.ICE -> 0.86f
+            SurfaceZoneType.BOOST_PAD -> 1.28f
+            else -> if (aiNitroActive) 1.22f else 1.0f
+        }
+        val launchFactor = (elapsedTimeSec / 1.1f).coerceIn(0.25f, 1f)
+        val targetSpeed = ((basePace + rubberBand - slopePenalty) * surfaceFactor * launchFactor).coerceIn(6.5f, 24.5f)
+
+        aiVx += (targetSpeed - aiVx) * (2.6f * dt).coerceAtMost(1f)
+        aiX += aiVx * dt
+
+        val groundY = terrain.heightAt(aiX) + spec.wheelType.radiusMeters + 0.34f
+        val targetAngle = atan2(sample.slope, 1f).coerceIn(-0.65f, 0.65f)
+        aiAngle += (targetAngle - aiAngle) * (8f * dt).coerceAtMost(1f)
+        aiY += (groundY - aiY) * (14f * dt).coerceAtMost(1f)
+        aiWheelRot += (aiVx / spec.wheelType.radiusMeters) * dt
+
+        if (!duelWon && maxDistance >= 450f && x > aiX) {
+            duelWon = true
+            popups.add(FloatingPopup(x, y + 1.6f, "ПОБЕДА В ДУЭЛИ! +850", Color(0xFFFFC82C), 1.6f))
+            spawnBurst(x, y + 1.1f, Color(0xFFFFC82C), 18)
+        }
+    }
+
+    private fun registerSilentCombo(baseCoins: Long) {
+        comboMultiplier = if (comboTimer > 0f) (comboMultiplier + 1).coerceAtMost(5) else 1
+        comboTimer = 4.2f
+        if (comboMultiplier > maxComboReached) maxComboReached = comboMultiplier
+        val doubleMult = if (doubleCoinsTimer > 0f) 2L else 1L
+        coinsCollected += baseCoins * comboMultiplier * doubleMult
+    }
+
     private fun triggerStunt(baseCoins: Long, label: String, color: Color, popupY: Float) {
         comboMultiplier = if (comboTimer > 0f) (comboMultiplier + 1).coerceAtMost(5) else 1
         comboTimer = 4.2f
@@ -969,7 +1278,7 @@ class PhysicsEngine(
             if (comboMultiplier > 1) append(" x$comboMultiplier")
             if (doubleMult > 1L) append(" (2X)")
         }
-        popups.add(FloatingPopup(x, popupY, "$label +$bonus$suffix", color, 1.3f))
+        popups.add(FloatingPopup(x, popupY, "$label +$bonus$suffix", color, 0.95f))
     }
 
     private fun spawnCrateDebris(bx: Float, by: Float, isNitroBarrel: Boolean) {
@@ -998,6 +1307,65 @@ class PhysicsEngine(
                     color = if (i % 3 == 0) secondary else primary,
                     life = 1.45f,
                     maxLife = 1.45f
+                )
+            )
+        }
+        if (debris.size > 48) {
+            debris.subList(0, debris.size - 48).clear()
+        }
+    }
+
+    private fun spawnRockDebris(bx: Float, by: Float) {
+        val rockMain = if (trackType == TrackType.ARCTIC) Color(0xFF00E5FF) else Color(0xFF0F172A)
+        val rockSub = Color(0xFF78350F)
+        repeat(8) { i ->
+            val dir = if (i % 2 == 0) 1f else -1f
+            debris.add(
+                DebrisPiece(
+                    x = bx + ((i % 3) - 1) * 0.24f,
+                    y = by + (i % 2) * 0.22f,
+                    z = ((i % 3) - 1) * 0.22f,
+                    vx = vx * 0.35f + dir * (2.2f + (i % 4) * 1.2f),
+                    vy = 3.8f + (i % 3) * 1.6f,
+                    vz = ((i % 5) - 2) * 1.35f,
+                    rotX = i * 40f,
+                    rotY = i * 60f,
+                    rxVel = 220f + i * 45f,
+                    ryVel = 180f + i * 40f,
+                    sx = 0.28f,
+                    sy = 0.24f,
+                    sz = 0.28f,
+                    color = if (i % 3 == 0) rockMain else rockSub,
+                    life = 1.45f,
+                    maxLife = 1.45f
+                )
+            )
+        }
+        if (debris.size > 48) {
+            debris.subList(0, debris.size - 48).clear()
+        }
+    }
+
+    private fun spawnBridgePlankFall(px: Float, py: Float) {
+        repeat(3) { i ->
+            debris.add(
+                DebrisPiece(
+                    x = px + (i - 1) * 0.14f,
+                    y = py - 0.10f,
+                    z = (i - 1) * 0.65f,
+                    vx = -0.8f + (i - 1) * 0.5f,
+                    vy = -1.6f - i * 0.6f,
+                    vz = (i - 1) * 0.35f,
+                    rotX = i * 25f,
+                    rotY = 0f,
+                    rxVel = 120f + i * 45f,
+                    ryVel = 60f,
+                    sx = 0.42f,
+                    sy = 0.14f,
+                    sz = 0.22f,
+                    color = Color(0xFF78350F),
+                    life = 1.25f,
+                    maxLife = 1.25f
                 )
             )
         }
@@ -1073,8 +1441,8 @@ class PhysicsEngine(
         if (checkpointBannerTimer > 0f) {
             checkpointBannerTimer = (checkpointBannerTimer - dt).coerceAtLeast(0f)
         }
-        if (particles.size > 120) {
-            particles.subList(0, particles.size - 120).clear()
+        if (particles.size > 165) {
+            particles.subList(0, particles.size - 165).clear()
         }
     }
 
@@ -1164,6 +1532,26 @@ class PhysicsEngine(
             isSkiddingBrake -> "СКОЛЬЗКО • ЮЗ!"
             else -> null
         }
+        val airborne = !rearGrounded && !frontGrounded
+        val landingDeltaDeg = if (airborne) {
+            val lookSample = terrain.sampleAt(x + (vx * 0.25f).coerceIn(0f, 6f))
+            val slopeRad = atan2(lookSample.slope, 1f)
+            var diff = angle - slopeRad
+            while (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+            while (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+            diff * (180f / PI.toFloat())
+        } else {
+            null
+        }
+        val baseH = terrain.heightAt(x)
+        val lookHeights = ArrayList<Float>(17)
+        val lookZones = ArrayList<SurfaceZoneType>(17)
+        for (i in 0..16) {
+            val lx = x + i * 4f
+            lookHeights.add(terrain.heightAt(lx) - baseH)
+            lookZones.add(terrain.surfaceZoneAt(lx)?.type ?: SurfaceZoneType.NORMAL)
+        }
+        val effectiveDuelWon = duelWon || (duelMode && maxDistance >= 200f && x > aiX)
         return RaceHudSnapshot(
             distanceMeters = maxDistance.toLong().coerceAtLeast(0L),
             summitTargetMeters = trackType.summitDistanceMeters,
@@ -1196,7 +1584,22 @@ class PhysicsEngine(
             wheelSlipFraction = slipAbs,
             isSkiddingBrake = isSkiddingBrake,
             isBoggedDown = isBoggedDown,
-            endReason = endReason
+            ghostDeltaMeters = ghostPose?.let { (x - it.x).toInt() },
+            endReason = endReason,
+            chestsEarned = chestsEarned,
+            dailyTargetMeters = dailyChallenge?.targetMeters ?: 0L,
+            dailyGoalCompleted = dailyGoalCompleted,
+            dailyModifierLabel = dailyChallenge?.modifier?.label,
+            gadgetId = gadgetModule.id,
+            gadgetCooldownFraction = (gadgetCooldown / thrusterCooldownMax).coerceIn(0f, 1f),
+            gadgetReady = gadgetModule == GadgetModule.THRUSTER_JUMP && gadgetCooldown <= 0f,
+            duelMode = duelMode,
+            duelRivalName = aiRivalSpec?.name,
+            duelDeltaMeters = if (duelMode) (x - aiX).toInt() else null,
+            duelWon = effectiveDuelWon,
+            landingAngleDeltaDeg = landingDeltaDeg,
+            lookaheadRelHeights = lookHeights,
+            lookaheadZones = lookZones
         )
     }
 }

@@ -24,10 +24,15 @@ data class PlayerProfileEntity(
     val selectedTrackId: String = "countryside",
     val unlockedChassisCsv: String = "buggy",
     val unlockedWheelsCsv: String = "all_terrain",
-    val unlockedModulesCsv: String = "drive:rwd,aero:none,susp:standard,boost:stock",
+    val unlockedModulesCsv: String = "drive:rwd,aero:none,susp:standard,boost:stock,gadget:none",
     val unlockedTracksCsv: String = "countryside",
     val missionTiersCsv: String = "",
-    val missionProgressCsv: String = ""
+    val missionProgressCsv: String = "",
+    val driverXp: Long = 0L,
+    val winStreak: Int = 0,
+    val chestsOpened: Int = 0,
+    val dailyCompletedKey: String = "",
+    val defeatedBossesCsv: String = ""
 )
 
 @Entity(tableName = "custom_builds")
@@ -40,12 +45,15 @@ data class CustomBuildEntity(
     val aeroId: String,
     val suspensionKitId: String,
     val boostModId: String,
+    val gadgetId: String = "none",
     val paintHex: String,
     val engineLevel: Int = 1,
     val suspensionLevel: Int = 1,
     val tiresLevel: Int = 1,
     val fuelTankLevel: Int = 1,
     val nitroLevel: Int = 1,
+    val exhaustFlameHex: String = "#00E5FF",
+    val neonGlowHex: String = "#A855F7",
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -105,7 +113,7 @@ interface GameDao {
         CustomBuildEntity::class,
         RaceRunEntity::class
     ],
-    version = 3,
+    version = 7,
     exportSchema = false
 )
 abstract class HillRushDatabase : RoomDatabase() {

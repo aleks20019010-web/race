@@ -1,5 +1,6 @@
 package com.example.engine3d
 
+import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -16,8 +17,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.audio.RaceAudioEngine
+import com.example.audio.RaceHapticsEngine
+import com.example.data.ChassisType
 import com.example.data.CustomBuild
+import com.example.data.DailyChallengeSpec
+import com.example.data.GadgetModule
+import com.example.data.GhostRunRecord
 import com.example.data.TrackType
+import com.example.game.ObstacleKind
 import com.example.game.PhysicsEngine
 import com.example.game.PowerUpType
 import com.example.game.RaceHudSnapshot
@@ -49,27 +57,49 @@ class RaceEngineController(
     val build: CustomBuild,
     val trackType: TrackType,
     val bestDistance: Long,
+    val ghostRecord: GhostRunRecord? = null,
+    val dailyChallenge: DailyChallengeSpec? = null,
+    val duelMode: Boolean = false,
+    context: Context? = null,
     private val onHudUpdate: (RaceHudSnapshot) -> Unit
 ) {
     @Volatile var gasPressed: Boolean = false
     @Volatile var brakePressed: Boolean = false
     @Volatile var nitroPressed: Boolean = false
     @Volatile var paused: Boolean = false
+    @Volatile var audioMuted: Boolean = false
+    @Volatile var hapticsEnabled: Boolean = true
     @Volatile var cameraMode: CameraMode = CameraMode.STANDARD
 
+    internal val audioEngine = RaceAudioEngine(ChassisType.fromId(build.chassisId))
+    internal val hapticsEngine = context?.let { RaceHapticsEngine(it) }
     private val mainHandler = Handler(Looper.getMainLooper())
     internal val renderer = RaceGLRenderer(
         build = build,
         trackType = trackType,
         bestDistance = bestDistance,
+        ghostRecord = ghostRecord,
+        dailyChallenge = dailyChallenge,
+        duelMode = duelMode,
         controller = this,
         mainHandler = mainHandler,
         onHudUpdate = onHudUpdate
     )
 
+    fun triggerGadget() {
+        renderer.triggerGadget()
+    }
+
     fun initialSnapshot(): RaceHudSnapshot = RaceHudSnapshot(
-        summitTargetMeters = trackType.summitDistanceMeters
+        summitTargetMeters = trackType.summitDistanceMeters,
+        dailyTargetMeters = dailyChallenge?.targetMeters ?: 0L,
+        dailyModifierLabel = dailyChallenge?.modifier?.label,
+        gadgetId = build.gadgetId,
+        gadgetReady = GadgetModule.fromId(build.gadgetId) == GadgetModule.THRUSTER_JUMP,
+        duelMode = duelMode
     )
+
+    fun snapshotGhostRecord(): GhostRunRecord = renderer.snapshotGhostRecord()
 }
 
 @Composable
@@ -87,11 +117,18 @@ fun RaceGLSurfaceView(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, glView) {
+    DisposableEffect(lifecycleOwner, glView, controller) {
+        controller.audioEngine.start()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> glView.onResume()
-                Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                Lifecycle.Event.ON_RESUME -> {
+                    glView.onResume()
+                    controller.audioEngine.start()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    glView.onPause()
+                    controller.audioEngine.paused = true
+                }
                 else -> Unit
             }
         }
@@ -99,6 +136,7 @@ fun RaceGLSurfaceView(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             glView.onPause()
+            controller.audioEngine.stop()
         }
     }
 
@@ -112,16 +150,28 @@ internal class RaceGLRenderer(
     private val build: CustomBuild,
     private val trackType: TrackType,
     private val bestDistance: Long,
+    private val ghostRecord: GhostRunRecord?,
+    private val dailyChallenge: DailyChallengeSpec?,
+    private val duelMode: Boolean,
     private val controller: RaceEngineController,
     private val mainHandler: Handler,
     private val onHudUpdate: (RaceHudSnapshot) -> Unit
 ) : GLSurfaceView.Renderer {
 
-    private val engine = PhysicsEngine(build, trackType)
+    private val engine = PhysicsEngine(build, trackType, ghostRecord, dailyChallenge, duelMode)
+    @Volatile private var pendingGadgetTrigger = false
     private val matrix = MatrixStack()
     private var shader: ShaderProgram? = null
     private var postProcess: PostProcessPipeline? = null
     private var vehicleModel: Vehicle3DModel? = null
+    private var ghostVehicleModel: Vehicle3DModel? = null
+    private var aiRivalModel: Vehicle3DModel? = null
+
+    fun triggerGadget() {
+        pendingGadgetTrigger = true
+    }
+
+    fun snapshotGhostRecord(): GhostRunRecord = engine.buildGhostRunRecord()
 
     private val skyMesh = MeshBuffer()
     private val cloudMesh = MeshBuffer()
@@ -139,6 +189,9 @@ internal class RaceGLRenderer(
     private val nitroStreakMesh = MeshBuffer()
     private val crateMesh = MeshBuffer()
     private val barrelMesh = MeshBuffer()
+    private val barricadeMesh = MeshBuffer()
+    private val boulderMesh = MeshBuffer()
+    private val tireSpringMesh = MeshBuffer()
     private val bridgeMesh = MeshBuffer()
     private val goldCoinMesh = MeshBuffer()
     private val cyanCoinMesh = MeshBuffer()
@@ -176,6 +229,28 @@ internal class RaceGLRenderer(
         shader = ShaderProgram()
         postProcess = PostProcessPipeline()
         vehicleModel = Vehicle3DModel(build)
+        ghostVehicleModel = ghostRecord?.let { rec ->
+            Vehicle3DModel(
+                build.copy(
+                    chassisId = rec.chassisId,
+                    wheelId = rec.wheelId,
+                    paintHex = "#38BDF8"
+                )
+            )
+        }
+        aiRivalModel = engine.aiRivalSpec?.let { spec ->
+            Vehicle3DModel(
+                CustomBuild(
+                    name = spec.name,
+                    chassisId = spec.chassisType.id,
+                    wheelId = spec.wheelType.id,
+                    driveModeId = "awd",
+                    aeroId = "rear_wing",
+                    boostModId = "twin_turbo",
+                    paintHex = spec.paintHex
+                )
+            )
+        }
 
         WorldMesh3D.buildSkyBackdrop(skyMesh, trackType, 0f, 0f)
         WorldMesh3D.buildDriftingClouds(cloudMesh, trackType, 0f, 0f)
@@ -196,6 +271,9 @@ internal class RaceGLRenderer(
         debrisCyanMesh.clear(); debrisCyanMesh.addRoundedBox(0f, 0f, 0f, 1f, 1f, 1f, 0.22f, Color(0xFF00E5FF), emissive = 0.85f)
         WorldMesh3D.buildCrateMesh(crateMesh, isNitroBarrel = false)
         WorldMesh3D.buildCrateMesh(barrelMesh, isNitroBarrel = true)
+        WorldMesh3D.buildBarricadeMesh(barricadeMesh)
+        WorldMesh3D.buildBoulderMesh(boulderMesh, trackType)
+        WorldMesh3D.buildTireSpringMesh(tireSpringMesh)
         WorldMesh3D.buildWindmillBladesMesh(windmillBladesMesh)
         WorldMesh3D.buildRadarDishMesh(radarDishMesh)
 
@@ -223,9 +301,45 @@ internal class RaceGLRenderer(
         engine.brakePressed = controller.brakePressed
         engine.nitroPressed = controller.nitroPressed
         engine.paused = controller.paused
+        if (pendingGadgetTrigger) {
+            pendingGadgetTrigger = false
+            engine.triggerGadget()
+        }
         engine.stepFrame(dt)
 
         val hudSnap = engine.snapshotHud()
+        // Sync live engine telemetry to procedural PCM synthesizer & tactile haptics
+        val audio = controller.audioEngine
+        audio.rpmFraction = hudSnap.rpmFraction
+        audio.throttleActive = controller.gasPressed && engine.fuelRemaining > 0f
+        audio.nitroActive = hudSnap.isNitroActive
+        audio.wheelSlip = hudSnap.wheelSlipFraction
+        audio.paused = controller.paused || hudSnap.endReason != null
+        audio.crashed = engine.crashed
+        audio.muted = controller.audioMuted
+
+        val haptics = controller.hapticsEngine
+        haptics?.enabled = controller.hapticsEnabled && !controller.paused && hudSnap.endReason == null
+
+        val (smashAud, springAud, coinAud) = engine.consumeAudioTriggers()
+        if (smashAud > 0) {
+            audio.triggerSmash()
+            haptics?.vibrateImpact(0.72f)
+        }
+        if (springAud > 0) {
+            audio.triggerSpring()
+            haptics?.vibrateSpring()
+        }
+        if (coinAud > 0) audio.triggerCoin()
+
+        val impactIntensity = engine.consumeHapticImpact()
+        if (impactIntensity > 0.05f) {
+            haptics?.vibrateImpact(impactIntensity)
+        }
+        if (hudSnap.wheelSlipFraction > 0.36f && (engine.rearGrounded || engine.frontGrounded)) {
+            haptics?.vibrateSlip(hudSnap.wheelSlipFraction)
+        }
+
         val importantChange = hudSnap.endReason != lastPostedEndReason || hudSnap.isPaused != lastPostedPaused
         if (importantChange || now - lastHudPostNanos >= 28_000_000L) {
             lastHudPostNanos = now
@@ -282,6 +396,27 @@ internal class RaceGLRenderer(
         val prog = shader ?: return
         val vModel = vehicleModel ?: return
         prog.use(elapsedSec, nightFactor, abs(engine.vx))
+
+        // Dynamic Real-Time Night Spotlight Illumination ahead of player's headlights
+        val carCos = cos(engine.angle)
+        val carSin = sin(engine.angle)
+        val noseOffset = vModel.chassisType.chassisWidth * 0.45f
+        val spotPower = (
+            nightFactor * 1.15f +
+                when (trackType) {
+                    TrackType.ARCTIC, TrackType.MOON, TrackType.VOLCANO -> 0.50f
+                    TrackType.FOREST -> 0.30f
+                    else -> 0.16f
+                }
+            ).coerceIn(0.16f, 1.35f)
+        GLES20.glUniform3f(
+            prog.uHeadlightPos,
+            engine.x + carCos * noseOffset,
+            engine.y + carSin * noseOffset + 0.12f,
+            0f
+        )
+        GLES20.glUniform3f(prog.uHeadlightDir, carCos, carSin - 0.10f, 0f)
+        GLES20.glUniform1f(prog.uHeadlightPower, spotPower)
 
         // Dynamic 3D chase camera with CameraMode, Nitro FOV kick, & hard-landing impact shake
         val camMode = controller.cameraMode
@@ -341,6 +476,10 @@ internal class RaceGLRenderer(
             TrackType.MOON -> {
                 GLES20.glUniform3f(prog.uAmbientTop, 0.88f, 0.92f, 1.0f)
                 GLES20.glUniform3f(prog.uAmbientBottom, 0.20f, 0.24f, 0.35f)
+            }
+            TrackType.NEON_CITY -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 0.78f, 0.65f, 1.0f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.22f, 0.12f, 0.42f)
             }
             else -> {
                 GLES20.glUniform3f(prog.uAmbientTop, 0.92f + sunsetFactor * 0.08f, 0.96f - sunsetFactor * 0.20f, 1.0f - sunsetFactor * 0.35f)
@@ -519,7 +658,14 @@ internal class RaceGLRenderer(
             if (!crate.smashed && crate.x in minVisX..maxVisX) {
                 Matrix.setIdentityM(matrix.model, 0)
                 Matrix.translateM(matrix.model, 0, crate.x, crate.y, 0f)
-                uploadAndDraw(prog, if (crate.isNitroBarrel) barrelMesh else crateMesh)
+                val obsMesh = when (crate.kind) {
+                    ObstacleKind.NITRO_BARREL -> barrelMesh
+                    ObstacleKind.BARRICADE -> barricadeMesh
+                    ObstacleKind.BOULDER -> boulderMesh
+                    ObstacleKind.TIRE_SPRING -> tireSpringMesh
+                    ObstacleKind.WOOD_CRATE -> crateMesh
+                }
+                uploadAndDraw(prog, obsMesh)
             }
         }
         for (pu in engine.powerUps) {
@@ -606,7 +752,7 @@ internal class RaceGLRenderer(
             TrackType.ARCTIC, TrackType.VOLCANO, TrackType.MOON, TrackType.FOREST -> 0.28f
             else -> 0.12f
         }
-        val headlightIntensity = (baseHeadlight + nightFactor * 0.34f).coerceAtMost(0.58f)
+        val headlightIntensity = (baseHeadlight + nightFactor * 0.56f).coerceAtMost(0.84f)
         val groundH = engine.terrain.heightAt(engine.x) +
             (engine.terrain.bridgeAt(engine.x)?.let { engine.bridgeSagAt(engine.x, it) } ?: 0f)
         val dirtCol = when (trackType) {
@@ -615,8 +761,59 @@ internal class RaceGLRenderer(
             TrackType.CANYON -> Color(0xFFC25934)
             TrackType.ARCTIC -> Color(0xFFE0F2FE)
             TrackType.VOLCANO -> Color(0xFF27272A)
+            TrackType.NEON_CITY -> Color(0xFF312E81)
             TrackType.MOON -> Color(0xFF94A3B8)
         }
+        // 6a. Best-Run 3D Holographic Ghost Rival
+        val gPose = engine.ghostPose
+        val gModel = ghostVehicleModel
+        if (gPose != null && gModel != null && gPose.x in (minVisX - 8f)..(maxVisX + 8f)) {
+            gModel.drawGhost(
+                shader = prog,
+                matrix = matrix,
+                chassisX = gPose.x,
+                chassisY = gPose.y,
+                angleRad = gPose.angle,
+                timeSec = elapsedSec
+            )
+        }
+
+        // 6b. Live AI Duel Rival Vehicle
+        val aiModel = aiRivalModel
+        if (duelMode && aiModel != null && engine.aiX in (minVisX - 10f)..(maxVisX + 10f)) {
+            val aiCos = cos(engine.aiAngle)
+            val aiSin = sin(engine.aiAngle)
+            val aiHalfWB = aiModel.chassisType.wheelBase * 0.5f
+            val aiOffY = -aiModel.suspensionKit.travelMeters * 0.85f
+            val aiRearWX = engine.aiX + (-aiHalfWB) * aiCos - aiOffY * aiSin
+            val aiRearWY = engine.aiY + (-aiHalfWB) * aiSin + aiOffY * aiCos
+            val aiFrontWX = engine.aiX + aiHalfWB * aiCos - aiOffY * aiSin
+            val aiFrontWY = engine.aiY + aiHalfWB * aiSin + aiOffY * aiCos
+            val aiGroundH = engine.terrain.heightAt(engine.aiX)
+            aiModel.draw(
+                shader = prog,
+                matrix = matrix,
+                chassisX = engine.aiX,
+                chassisY = engine.aiY,
+                angleRad = engine.aiAngle,
+                rearWheelX = aiRearWX,
+                rearWheelY = aiRearWY,
+                frontWheelX = aiFrontWX,
+                frontWheelY = aiFrontWY,
+                wheelRotationRad = engine.aiWheelRot,
+                isNitroActive = engine.aiNitroActive,
+                timeSec = elapsedSec,
+                groundYUnderVehicle = aiGroundH,
+                speedMs = abs(engine.aiVx),
+                headlightAlpha = headlightIntensity,
+                brakeGlow = 0f,
+                dirtFactor = 0.25f,
+                dirtColor = dirtCol,
+                lightDirX = lightDirX,
+                lightDirY = lightDirY
+            )
+        }
+
         val sinkY = engine.mudSinkDepth
         vModel.draw(
             shader = prog,
@@ -683,10 +880,18 @@ internal class RaceGLRenderer(
             val cableMidX = (bridge.xStart + bridge.xEnd) * 0.5f
             val cableMidY = (bridge.deckStartY + bridge.deckEndY) * 0.5f + 0.95f
             for (i in 0 until planks) {
+                val plankKey = bridge.id * 100L + i
+                if (plankKey in engine.collapsedPlanks) continue
                 val px = bridge.xStart + (i + 0.5f) * step
                 val sag = engine.bridgeSagAt(px, bridge)
                 val py = bridge.deckYAt(px) + sag - 0.08f
-                bridgeMesh.addRoundedBox(px, py, 0f, step * 0.86f, 0.16f, 2.75f, 0.04f, if (i % 2 == 0) plankColA else plankColB)
+                val isRickety = bridge.id % 2 == 1
+                val plankCol = if (isRickety) {
+                    if (i % 2 == 0) Color(0xFF713F12) else Color(0xFF57534E)
+                } else {
+                    if (i % 2 == 0) plankColA else plankColB
+                }
+                bridgeMesh.addRoundedBox(px, py, 0f, step * 0.86f, 0.16f, 2.75f, 0.04f, plankCol)
                 // Vertical hanger cables connecting plank edges to main suspension cable
                 if (i % 2 == 0) {
                     val cableY = if (px <= cableMidX) {
@@ -780,6 +985,14 @@ internal class RaceGLRenderer(
                         val ddy = sin(elapsedSec * 0.8f + i) * 0.5f
                         WeatherParticleSpec(ddx, ddy, 0.07f, 0.07f, 0.07f, Color(0xFFCBD5E1), 0.65f)
                     }
+                }
+                TrackType.NEON_CITY -> {
+                    val isRain = weather.condition == com.example.game.WeatherCondition.RAIN ||
+                        weather.condition == com.example.game.WeatherCondition.HURRICANE
+                    val ddx = elapsedSec * (windBias * 1.9f - 3.2f)
+                    val ddy = -elapsedSec * (if (isRain) 12.5f else 5.5f)
+                    val col = if (i % 2 == 0) Color(0xFF00FFFF) else Color(0xFFFF00FF)
+                    WeatherParticleSpec(ddx, ddy, 0.045f, if (isRain) 0.58f else 0.34f, 0.045f, col, 0.96f)
                 }
             }
 

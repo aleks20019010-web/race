@@ -6,6 +6,7 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.GadgetModule
 import com.example.data.MissionType
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
@@ -13,6 +14,7 @@ import com.example.data.RunSummaryStats
 import com.example.data.SuspensionKit
 import com.example.data.TrackType
 import com.example.data.UpgradePart
+import com.example.data.WeeklyTournamentData
 import com.example.data.WheelType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -44,6 +46,7 @@ class LocalGameRepository(
                         aeroId = AeroModule.NONE.id,
                         suspensionKitId = SuspensionKit.STANDARD.id,
                         boostModId = BoostModule.STOCK.id,
+                        gadgetId = GadgetModule.NONE.id,
                         paintHex = ChassisType.BUGGY.defaultPaintHex
                     )
                 )
@@ -82,12 +85,15 @@ class LocalGameRepository(
                     aeroId = template.aeroId,
                     suspensionKitId = template.suspensionKitId,
                     boostModId = template.boostModId,
+                    gadgetId = template.gadgetId,
                     paintHex = template.paintHex,
                     engineLevel = 1,
                     suspensionLevel = 1,
                     tiresLevel = 1,
                     fuelTankLevel = 1,
                     nitroLevel = 1,
+                    exhaustFlameHex = template.exhaustFlameHex,
+                    neonGlowHex = template.neonGlowHex,
                     updatedAtMillis = System.currentTimeMillis()
                 )
             )
@@ -125,7 +131,10 @@ class LocalGameRepository(
                     aeroId = build.aeroId,
                     suspensionKitId = build.suspensionKitId,
                     boostModId = build.boostModId,
+                    gadgetId = build.gadgetId,
                     paintHex = build.paintHex,
+                    exhaustFlameHex = build.exhaustFlameHex,
+                    neonGlowHex = build.neonGlowHex,
                     updatedAtMillis = System.currentTimeMillis()
                 )
             )
@@ -235,7 +244,37 @@ class LocalGameRepository(
         db.withTransaction {
             val profile = dao.getProfileOnce() ?: return@withTransaction
             val safeDist = summary.distanceMeters.coerceAtLeast(0L)
-            val safeCoins = summary.coinsEarned.coerceAtLeast(0L)
+            val baseCoins = summary.coinsEarned.coerceAtLeast(0L)
+
+            // Win streak updates cleanly: reaching >= 500m or daily challenge advances streak (max 5); early crash (<250m) resets it
+            val dailyKey = summary.dailyChallengeCompletedKey
+            val dailyFirstClaim = !dailyKey.isNullOrEmpty() && dailyKey != profile.dailyCompletedKey
+            val dailyBonus = if (dailyFirstClaim) summary.dailyChallengeRewardCoins.coerceAtLeast(0L) else 0L
+
+            val duelBonus = if (summary.duelWon) summary.duelBonusCoins.coerceAtLeast(0L) else 0L
+            val bossSet = parseCsv(profile.defeatedBossesCsv).toMutableSet()
+            val tournamentId = summary.tournamentCompletedId
+            val tournamentFirstClaim = !tournamentId.isNullOrEmpty() && bossSet.add(tournamentId)
+            val tournamentBonus = if (tournamentFirstClaim) summary.tournamentRewardCoins.coerceAtLeast(0L) else 0L
+            val tournamentXp = if (tournamentFirstClaim) WeeklyTournamentData.currentTournament.rewardXp else 0L
+
+            val succeededRun = safeDist >= 500L || dailyKey != null || summary.duelWon || tournamentId != null
+            val nextStreak = when {
+                succeededRun -> (profile.winStreak + 1).coerceAtMost(5)
+                safeDist < 250L && summary.endReason == "flipped" -> 0
+                else -> profile.winStreak
+            }
+            val streakBonusPct = (profile.winStreak.coerceIn(0, 5) * 10L)
+            val streakBonusCoins = (baseCoins * streakBonusPct) / 100L
+            val totalCreditedCoins = baseCoins + streakBonusCoins + dailyBonus + duelBonus + tournamentBonus
+
+            val gainedXp = (safeDist / 8L) +
+                (summary.flipsCount.coerceAtLeast(0) * 35L) +
+                (summary.cratesSmashed.coerceAtLeast(0) * 15L) +
+                (summary.chestsEarned.coerceAtLeast(0) * 120L) +
+                (if (dailyFirstClaim) 350L else 0L) +
+                (if (summary.duelWon) 180L else 0L) +
+                tournamentXp
 
             val bestMap = parseBestMap(profile.bestDistancesCsv).toMutableMap()
             bestMap[track.id] = maxOf(bestMap[track.id] ?: 0L, safeDist)
@@ -246,14 +285,19 @@ class LocalGameRepository(
             progressMap[MissionType.CRATES.id] = (progressMap[MissionType.CRATES.id] ?: 0L) + summary.cratesSmashed.coerceAtLeast(0)
             progressMap[MissionType.WHEELIES.id] = (progressMap[MissionType.WHEELIES.id] ?: 0L) + summary.wheelieSeconds.coerceAtLeast(0)
             progressMap[MissionType.BOOSTS.id] = (progressMap[MissionType.BOOSTS.id] ?: 0L) + summary.boostsHit.coerceAtLeast(0)
-            progressMap[MissionType.COINS.id] = (progressMap[MissionType.COINS.id] ?: 0L) + safeCoins
+            progressMap[MissionType.COINS.id] = (progressMap[MissionType.COINS.id] ?: 0L) + totalCreditedCoins
 
             val updatedProfile = profile.copy(
-                coins = profile.coins + safeCoins,
+                coins = profile.coins + totalCreditedCoins,
                 totalDistanceMeters = profile.totalDistanceMeters + safeDist,
-                totalCoinsEarned = profile.totalCoinsEarned + safeCoins,
+                totalCoinsEarned = profile.totalCoinsEarned + totalCreditedCoins,
+                driverXp = profile.driverXp + gainedXp,
+                winStreak = nextStreak,
+                chestsOpened = profile.chestsOpened + summary.chestsEarned.coerceAtLeast(0),
+                dailyCompletedKey = if (dailyFirstClaim) dailyKey!! else profile.dailyCompletedKey,
                 bestDistancesCsv = bestMap.entries.joinToString(",") { "${it.key}:${it.value}" },
-                missionProgressCsv = progressMap.entries.joinToString(",") { "${it.key}:${it.value}" }
+                missionProgressCsv = progressMap.entries.joinToString(",") { "${it.key}:${it.value}" },
+                defeatedBossesCsv = bossSet.joinToString(",")
             )
             dao.upsertProfile(updatedProfile)
             dao.insertRun(
@@ -262,7 +306,7 @@ class LocalGameRepository(
                     chassisId = build.chassisId,
                     trackId = track.id,
                     distanceMeters = safeDist,
-                    coinsCollected = safeCoins,
+                    coinsCollected = totalCreditedCoins,
                     airTimeBonus = summary.airTimeBonus.coerceAtLeast(0L),
                     flipsCount = summary.flipsCount.coerceAtLeast(0),
                     endReason = summary.endReason
@@ -295,6 +339,22 @@ class LocalGameRepository(
                 )
             )
             reward
+        }
+    }
+    suspend fun recordBossVictory(bossId: String, rewardCoins: Long, rewardXp: Long) {
+        db.withTransaction {
+            val profile = dao.getProfileOnce() ?: return@withTransaction
+            val bossSet = parseCsv(profile.defeatedBossesCsv).toMutableSet()
+            if (bossSet.add(bossId)) {
+                dao.upsertProfile(
+                    profile.copy(
+                        coins = profile.coins + rewardCoins,
+                        totalCoinsEarned = profile.totalCoinsEarned + rewardCoins,
+                        driverXp = profile.driverXp + rewardXp,
+                        defeatedBossesCsv = bossSet.joinToString(",")
+                    )
+                )
+            }
         }
     }
 }
@@ -334,6 +394,10 @@ private fun PlayerProfileEntity.toDomain(): PlayerProfile = PlayerProfile(
     coins = coins,
     totalDistanceMeters = totalDistanceMeters,
     totalCoinsEarned = totalCoinsEarned,
+    driverXp = driverXp,
+    winStreak = winStreak,
+    chestsOpened = chestsOpened,
+    dailyCompletedKey = dailyCompletedKey,
     bestDistances = parseBestMap(bestDistancesCsv),
     selectedBuildId = selectedBuildId,
     selectedTrackId = selectedTrackId,
@@ -342,7 +406,8 @@ private fun PlayerProfileEntity.toDomain(): PlayerProfile = PlayerProfile(
     unlockedModules = parseCsv(unlockedModulesCsv),
     unlockedTracks = parseCsv(unlockedTracksCsv),
     missionTiers = parseIntMap(missionTiersCsv),
-    missionProgress = parseBestMap(missionProgressCsv)
+    missionProgress = parseBestMap(missionProgressCsv),
+    defeatedBosses = parseCsv(defeatedBossesCsv)
 )
 
 private fun CustomBuildEntity.toDomain(): CustomBuild = CustomBuild(
@@ -354,12 +419,15 @@ private fun CustomBuildEntity.toDomain(): CustomBuild = CustomBuild(
     aeroId = aeroId,
     suspensionKitId = suspensionKitId,
     boostModId = boostModId,
+    gadgetId = gadgetId,
     paintHex = paintHex,
     engineLevel = engineLevel,
     suspensionLevel = suspensionLevel,
     tiresLevel = tiresLevel,
     fuelTankLevel = fuelTankLevel,
     nitroLevel = nitroLevel,
+    exhaustFlameHex = exhaustFlameHex,
+    neonGlowHex = neonGlowHex,
     updatedAtMillis = updatedAtMillis
 )
 

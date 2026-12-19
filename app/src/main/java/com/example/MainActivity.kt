@@ -13,6 +13,8 @@ import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.AP
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.DailyChallengeSpec
+import com.example.data.WeeklyTournamentSpec
 import com.example.data.local.HillRushDatabase
 import com.example.data.local.LocalGameRepository
 import com.example.ui.GarageDashboardData
@@ -35,7 +37,12 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface AppScreen {
     data object Garage : AppScreen
-    data class Race(val snapshot: GarageDashboardData) : AppScreen
+    data class Race(
+        val snapshot: GarageDashboardData,
+        val dailyChallenge: DailyChallengeSpec? = null,
+        val duelMode: Boolean = false,
+        val weeklyTournament: WeeklyTournamentSpec? = null
+    ) : AppScreen
 }
 
 @Composable
@@ -59,18 +66,30 @@ fun HillRushLocalApp() {
             GarageScreen(
                 viewModel = garageViewModel,
                 onStartRace = { dashboardData ->
-                    activeScreen = AppScreen.Race(dashboardData)
+                    activeScreen = AppScreen.Race(dashboardData, null, false, null)
+                },
+                onStartDuel = { dashboardData ->
+                    activeScreen = AppScreen.Race(dashboardData, null, true, null)
+                },
+                onStartDailyChallenge = { dashboardData, daily ->
+                    activeScreen = AppScreen.Race(dashboardData, daily, false, null)
+                },
+                onStartTournament = { dashboardData, tournament ->
+                    activeScreen = AppScreen.Race(dashboardData, null, false, tournament)
                 }
             )
         }
         is AppScreen.Race -> {
             val snap = screen.snapshot
-            val track = snap.activeTrackType
+            val track = screen.weeklyTournament?.trackType ?: screen.dailyChallenge?.track ?: snap.activeTrackType
             val build = snap.activeBuild
             RaceScreen(
                 build = build,
                 trackType = track,
                 bestDistance = snap.profile.bestDistanceFor(track),
+                dailyChallenge = screen.dailyChallenge,
+                duelMode = screen.duelMode,
+                weeklyTournament = screen.weeklyTournament,
                 onRaceFinished = { summary ->
                     garageViewModel.saveRaceRun(
                         build = build,

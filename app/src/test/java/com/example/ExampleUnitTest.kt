@@ -4,20 +4,36 @@ import com.example.data.AeroModule
 import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
+import com.example.data.DailyChallengeProvider
+import com.example.data.DailyChallengeSpec
+import com.example.data.DailyModifier
 import com.example.data.DriveMode
+import com.example.data.BossCampaignData
+import com.example.data.DriverRank
+import com.example.data.EffectColorPalette
+import com.example.data.GadgetModule
+import com.example.data.GhostFrame
+import com.example.data.GhostRunRecord
 import com.example.data.MissionType
+import com.example.data.PlayerProfile
 import com.example.data.SuspensionKit
+import com.example.data.TrackCalibration
 import com.example.data.TrackType
+import com.example.data.WeeklyTournamentData
 import com.example.data.WheelType
 import com.example.data.computeVehicleStats
 import com.example.game.CoinSpawn
 import com.example.game.CrateSpawn
+import com.example.game.ObstacleKind
 import com.example.game.PhysicsEngine
 import com.example.game.PowerUpSpawn
 import com.example.game.PowerUpType
 import com.example.game.TerrainEngine
+import com.example.game.WeatherCondition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,7 +41,7 @@ class PhysicsAndTerrainTest {
 
     @Test
     fun allSixTracksGenerateUltraLongTerrainUpTo20Km() {
-        assertEquals(6, TrackType.entries.size)
+        assertEquals(7, TrackType.entries.size)
         for (track in TrackType.entries) {
             assertTrue(track.summitDistanceMeters in 10_000L..20_000L)
             val terrain = TerrainEngine(track)
@@ -296,5 +312,273 @@ class PhysicsAndTerrainTest {
         val weatherStorm = iceSpiked.terrain.computeWeatherState(340f, 2f)
         assertTrue("Expected storm intensity > calm intensity", weatherStorm.intensity > weatherCalm.intensity)
         assertTrue("Expected storm to reduce grip multiplier", weatherStorm.gripMultiplier < weatherCalm.gripMultiplier)
+    }
+
+    @Test
+    fun interactiveObstaclesGhostRivalAndAutoCalibrationWork() {
+        // 1. Auto-calibration chooses best owned wheels/drive/suspension per track
+        val baseBuild = CustomBuild(
+            name = "Test Rig",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.SLICK.id,
+            driveModeId = DriveMode.RWD.id,
+            suspensionKitId = SuspensionKit.STANDARD.id
+        )
+        val richProfile = PlayerProfile(
+            unlockedWheels = setOf(WheelType.ALL_TERRAIN.id, WheelType.ARCTIC_SPIKED.id, WheelType.MONSTER_KNOBBY.id, WheelType.SLICK.id),
+            unlockedModules = setOf("drive:rwd", "drive:awd", "susp:standard", "susp:long_travel")
+        )
+        val arcticCalib = TrackCalibration.calibrateForTrack(TrackType.ARCTIC, richProfile, baseBuild)
+        assertTrue("Expected Arctic calibration to change parts", arcticCalib.changed)
+        assertEquals(WheelType.ARCTIC_SPIKED.id, arcticCalib.calibratedBuild.wheelId)
+        assertEquals(DriveMode.AWD.id, arcticCalib.calibratedBuild.driveModeId)
+        assertEquals(SuspensionKit.LONG_TRAVEL.id, arcticCalib.calibratedBuild.suspensionKitId)
+
+        // 2. Ghost interpolation & delta tracking
+        val ghost = GhostRunRecord(
+            trackId = TrackType.COUNTRYSIDE.id,
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.ALL_TERRAIN.id,
+            paintHex = "#FF6B1A",
+            distanceMeters = 120L,
+            frames = listOf(
+                GhostFrame(0f, 2f, 1f, 0f),
+                GhostFrame(1f, 12f, 1f, 0.1f)
+            )
+        )
+        val sampled = ghost.sampleAt(0.5f)!!
+        assertEquals(7f, sampled.x, 0.01f)
+
+        val engine = PhysicsEngine(arcticCalib.calibratedBuild, TrackType.COUNTRYSIDE, ghost)
+        engine.stepFrame(0.25f)
+        assertTrue("Expected ghost pose sampled", engine.ghostPose != null)
+        assertTrue("Expected ghost frames recorded", engine.recordedGhostFrames.isNotEmpty())
+
+        // 3. Interactive Tire Spring launches upward & Boulder/Barricade shatter into debris
+        engine.crates.clear()
+        engine.debris.clear()
+        engine.crates.add(CrateSpawn(id = 801, x = engine.x + 0.2f, y = engine.y, kind = ObstacleKind.TIRE_SPRING))
+        engine.crates.add(CrateSpawn(id = 802, x = engine.x + 0.4f, y = engine.y, kind = ObstacleKind.BOULDER))
+        engine.stepFrame(1f / 60f)
+        assertTrue("Expected tire spring vertical launch, got vy=${engine.vy}", engine.vy > 4.5f)
+        assertTrue("Expected boulder rock debris", engine.debris.isNotEmpty())
+        assertEquals(2, engine.cratesSmashedCount)
+
+        // 4. Crossing rickety old bridge (bridge id = 1 at x = 145 + 310 = 455m) drops planks behind car
+        engine.x = 462f
+        engine.y = engine.terrain.heightAt(462f) + 0.7f
+        engine.stepFrame(1f / 60f)
+        assertTrue("Expected rickety bridge planks to collapse behind vehicle", engine.collapsedPlanks.isNotEmpty())
+    }
+
+    @Test
+    fun dailyChallengeModifiersCheckpointChestsAndDriverRanksWork() {
+        // 1. Deterministic daily challenge provider
+        val dayA1 = DailyChallengeProvider.challengeForDay(20_100L)
+        val dayA2 = DailyChallengeProvider.challengeForDay(20_100L)
+        val dayB = DailyChallengeProvider.challengeForDay(20_101L)
+        assertEquals(dayA1, dayA2)
+        assertFalse(dayA1.dayKey == dayB.dayKey)
+        assertTrue(dayA1.targetMeters in 600L..1400L)
+
+        // 2. Daily modifier alters physics & weather + awards checkpoint chest & daily completion
+        val rig = CustomBuild(
+            name = "Daily Rig",
+            chassisId = ChassisType.RALLY.id,
+            wheelId = WheelType.ALL_TERRAIN.id,
+            driveModeId = DriveMode.AWD.id,
+            engineLevel = 6
+        )
+        val iceDaily = DailyChallengeSpec(
+            dayKey = "day_test",
+            track = TrackType.COUNTRYSIDE,
+            modifier = DailyModifier.ICE_STORM,
+            targetMeters = 520L,
+            rewardCoins = 2500L
+        )
+        val lowGravDaily = iceDaily.copy(modifier = DailyModifier.LOW_GRAVITY)
+        val normalEng = PhysicsEngine(rig, TrackType.COUNTRYSIDE, dailyChallenge = iceDaily)
+        val lowGravEng = PhysicsEngine(rig, TrackType.COUNTRYSIDE, dailyChallenge = lowGravDaily)
+
+        // Jump height comparison under Low Gravity vs Ice Storm
+        normalEng.x = 40f
+        normalEng.y = normalEng.terrain.heightAt(40f) + 4f
+        normalEng.vy = 6f
+        lowGravEng.x = 40f
+        lowGravEng.y = lowGravEng.terrain.heightAt(40f) + 4f
+        lowGravEng.vy = 6f
+        repeat(30) {
+            normalEng.stepFrame(1f / 60f)
+            lowGravEng.stepFrame(1f / 60f)
+        }
+        assertTrue("Expected higher velocity/height under LOW_GRAVITY", lowGravEng.y > normalEng.y)
+        assertEquals(WeatherCondition.BLIZZARD, normalEng.currentWeatherState.condition)
+
+        // Crossing 500m checkpoint grants bonus chest & crossing 520m completes daily goal
+        normalEng.x = 499f
+        normalEng.y = normalEng.terrain.heightAt(499f) + 0.8f
+        normalEng.vx = 18f
+        normalEng.gasPressed = true
+        repeat(120) { normalEng.stepFrame(1f / 60f) }
+        val hud = normalEng.snapshotHud()
+        assertTrue("Expected at least 1 checkpoint chest, got ${hud.chestsEarned}", hud.chestsEarned >= 1)
+        assertTrue("Expected daily goal completed past 520m", hud.dailyGoalCompleted)
+
+        // 3. Driver rank progression
+        assertEquals(DriverRank.ROOKIE, DriverRank.forXp(0L))
+        assertEquals(DriverRank.AMATEUR, DriverRank.forXp(550L))
+        assertEquals(DriverRank.LEGEND, DriverRank.forXp(15_000L))
+        assertEquals(DriverRank.MASTER, DriverRank.nextRank(4_000L))
+    }
+
+    @Test
+    fun duelRivalGadgetsAndTerrainRadarWork() {
+        // 1. Thruster Jump gadget launches upward & enters cooldown
+        val jumpBuild = CustomBuild(
+            name = "Jumper",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.ALL_TERRAIN.id,
+            gadgetId = GadgetModule.THRUSTER_JUMP.id
+        )
+        val jumpEngine = PhysicsEngine(jumpBuild, TrackType.COUNTRYSIDE)
+        assertTrue(jumpEngine.snapshotHud().gadgetReady)
+        jumpEngine.triggerGadget()
+        assertTrue("Expected upward jump impulse, got vy=${jumpEngine.vy}", jumpEngine.vy > 6f)
+        assertTrue("Expected cooldown active after jump", jumpEngine.gadgetCooldown > 0f)
+        val jumpHud = jumpEngine.snapshotHud()
+        assertFalse(jumpHud.gadgetReady)
+        assertTrue(jumpHud.gadgetCooldownFraction > 0.5f)
+
+        // 2. Heavy Ram smashes obstacles with zero slowdown & awards +60 coins
+        val ramBuild = jumpBuild.copy(gadgetId = GadgetModule.HEAVY_RAM.id)
+        val ramEngine = PhysicsEngine(ramBuild, TrackType.COUNTRYSIDE)
+        ramEngine.vx = 15f
+        ramEngine.crates.clear()
+        ramEngine.crates.add(CrateSpawn(id = 950, x = ramEngine.x + 0.3f, y = ramEngine.y, kind = ObstacleKind.BOULDER))
+        ramEngine.crates.add(CrateSpawn(id = 951, x = ramEngine.x + 0.4f, y = ramEngine.y, kind = ObstacleKind.BARRICADE))
+        ramEngine.stepFrame(1f / 60f)
+        assertTrue("Expected Heavy Ram to keep/boost speed, got vx=${ramEngine.vx}", ramEngine.vx >= 14.5f)
+        assertTrue("Expected >= 120 bonus coins from 2 rammed obstacles, got ${ramEngine.coinsCollected}", ramEngine.coinsCollected >= 120L)
+
+        // 3. Magnet Coil passively pulls coins without needing track power-up
+        val magnetBuild = jumpBuild.copy(gadgetId = GadgetModule.MAGNET_COIL.id)
+        val magnetEngine = PhysicsEngine(magnetBuild, TrackType.COUNTRYSIDE)
+        magnetEngine.coins.clear()
+        val passiveCoin = CoinSpawn(id = 952, x = magnetEngine.x + 4.5f, y = magnetEngine.y, value = 25L)
+        magnetEngine.coins.add(passiveCoin)
+        repeat(45) { magnetEngine.stepFrame(1f / 60f) }
+        assertTrue("Expected Magnet Coil to collect coin ~4.5m away", passiveCoin.collected)
+        assertEquals(25L, magnetEngine.coinsCollected)
+
+        // 4. Duel Mode AI rival advances and awards victory past 450m ahead
+        val duelEngine = PhysicsEngine(jumpBuild, TrackType.CANYON, duelMode = true)
+        repeat(120) { duelEngine.stepFrame(1f / 60f) }
+        assertTrue("Expected AI rival to drive forward, aiX=${duelEngine.aiX}", duelEngine.aiX > 5f)
+        val duelHud = duelEngine.snapshotHud()
+        assertTrue(duelHud.duelMode)
+        assertNotNull(duelHud.duelRivalName)
+        assertNotNull(duelHud.duelDeltaMeters)
+        duelEngine.x = 460f
+        duelEngine.y = duelEngine.terrain.heightAt(460f) + 0.8f
+        duelEngine.aiX = 420f
+        duelEngine.gasPressed = true
+        duelEngine.stepFrame(1f / 60f)
+        assertTrue("Expected duelWon when player is ahead past 450m", duelEngine.duelWon)
+
+        // 5. Terrain Lookahead Mini-Profile & Airborne Landing Angle Hint
+        assertEquals(17, duelHud.lookaheadRelHeights.size)
+        assertEquals(17, duelHud.lookaheadZones.size)
+        // Force airborne for landing angle delta check
+        jumpEngine.x = 60f
+        jumpEngine.y = jumpEngine.terrain.heightAt(60f) + 5.0f
+        jumpEngine.stepFrame(1f / 60f)
+        assertNotNull("Expected landingAngleDeltaDeg while airborne", jumpEngine.snapshotHud().landingAngleDeltaDeg)
+        // Grounded vehicle should return null landing hint
+        val groundedEngine = PhysicsEngine(jumpBuild, TrackType.COUNTRYSIDE)
+        repeat(30) { groundedEngine.stepFrame(1f / 60f) }
+        assertNull("Expected null landingAngleDeltaDeg when grounded", groundedEngine.snapshotHud().landingAngleDeltaDeg)
+    }
+
+    @Test
+    fun bossCampaignDronesAndHurricaneWork() {
+        // 1. Boss Campaign definition & rewards
+        assertTrue(BossCampaignData.bosses.isNotEmpty())
+        val firstBoss = BossCampaignData.bosses.first()
+        assertEquals("boss_1", firstBoss.id)
+        assertTrue(firstBoss.rewardCoins > 0L)
+        assertTrue(firstBoss.targetMeters > 0L)
+
+        // 2. Drone Helper: Loot Drone extends collection radius
+        val lootBuild = CustomBuild(
+            name = "Loot Rig",
+            chassisId = ChassisType.BUGGY.id,
+            wheelId = WheelType.ALL_TERRAIN.id,
+            gadgetId = GadgetModule.LOOT_DRONE.id
+        )
+        val lootEngine = PhysicsEngine(lootBuild, TrackType.COUNTRYSIDE)
+        lootEngine.coins.clear()
+        val farCoin = CoinSpawn(id = 988, x = lootEngine.x + 10.5f, y = lootEngine.y, value = 50L)
+        lootEngine.coins.add(farCoin)
+        repeat(60) { lootEngine.stepFrame(1f / 60f) }
+        assertTrue("Expected Loot Drone to pull coin ~10.5m away", farCoin.collected)
+        assertEquals(50L, lootEngine.coinsCollected)
+
+        // 3. Hurricane weather condition produces strong wind force and warning alert
+        val hurricaneWeather = lootEngine.terrain.computeWeatherState(1000f, 10f)
+        assertEquals(WeatherCondition.HURRICANE, hurricaneWeather.condition)
+        assertTrue(hurricaneWeather.windForceX < -3.0f)
+
+        // 4. Boost Drone / Perfect Landing auto-nitro
+        val boostBuild = lootBuild.copy(gadgetId = GadgetModule.BOOST_DRONE.id)
+        val boostEngine = PhysicsEngine(boostBuild, TrackType.COUNTRYSIDE)
+        boostEngine.nitroCharge = 0.2f
+        boostEngine.x = 80f
+        boostEngine.y = boostEngine.terrain.heightAt(80f) + 16.0f
+        boostEngine.vy = 4f
+        boostEngine.vx = 14f
+        boostEngine.angle = 0f
+        boostEngine.angularVel = 0f
+        // Simulate airtime transition to ground with flat landing angle
+        repeat(90) { boostEngine.stepFrame(1f / 60f) }
+        assertTrue("Expected nitro charge boost on landing, got ${boostEngine.nitroCharge}", boostEngine.nitroCharge > 0.3f)
+    }
+
+    @Test
+    fun neonCityWeeklyTournamentAndBodyTuningWork() {
+        // 1. Neo Cyber City biome physics & terrain
+        val neonBuild = CustomBuild(
+            name = "Cyber Runner",
+            chassisId = ChassisType.SUPERCAR.id,
+            wheelId = WheelType.GYRO_NEON.id,
+            driveModeId = DriveMode.AWD.id,
+            exhaustFlameHex = "#FF3B5C",
+            neonGlowHex = "#00E5FF"
+        )
+        assertEquals("#FF3B5C", neonBuild.exhaustFlameHex)
+        assertEquals("#00E5FF", neonBuild.neonGlowHex)
+        assertTrue(EffectColorPalette.swatches.size >= 6)
+
+        val neonEngine = PhysicsEngine(neonBuild, TrackType.NEON_CITY)
+        neonEngine.gasPressed = true
+        neonEngine.nitroPressed = true
+        repeat(180) { neonEngine.stepFrame(1f / 60f) }
+        assertTrue("Expected Supercar to advance on Neon City, x=${neonEngine.x}", neonEngine.x > 12f)
+        assertEquals(16_000L, TrackType.NEON_CITY.summitDistanceMeters)
+
+        // 2. Weekly Tournament specification & league leaderboard ranking
+        val tourney = WeeklyTournamentData.currentTournament
+        assertEquals(TrackType.NEON_CITY, tourney.trackType)
+        assertTrue(tourney.rewardCoins >= 5_000L)
+
+        val champBoard = WeeklyTournamentData.buildLeaderboard(playerBestMeters = 4100L)
+        assertEquals(6, champBoard.size)
+        assertTrue(champBoard.first().isPlayer)
+        assertEquals(1, champBoard.first().rank)
+        assertEquals("Алмаз", champBoard.first().leagueTier)
+
+        val bronzeBoard = WeeklyTournamentData.buildLeaderboard(playerBestMeters = 1200L)
+        val playerRow = bronzeBoard.first { it.isPlayer }
+        assertEquals("Бронза", playerRow.leagueTier)
+        assertTrue(playerRow.rank >= 5)
     }
 }

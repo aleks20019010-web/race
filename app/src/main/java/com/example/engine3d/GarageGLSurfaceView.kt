@@ -95,6 +95,7 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
     private val glossyPadMesh = MeshBuffer()
     private val showroomBeamMesh = MeshBuffer()
     private val showroomMotesMesh = MeshBuffer()
+    private val weatherPreviewMesh = MeshBuffer()
     private val backdropMesh = MeshBuffer()
     private var startNanos = System.nanoTime()
 
@@ -170,9 +171,29 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform3f(prog.uLightDir, 0.52f, 0.86f, 0.58f)
         GLES20.glUniform3f(prog.uCameraPos, camX, camY, camZ)
         GLES20.glUniform3f(prog.uFogColor, sky.red, sky.green, sky.blue)
-        GLES20.glUniform1f(prog.uFogDensity, 0.015f)
-        GLES20.glUniform3f(prog.uAmbientTop, 0.92f, 0.95f, 1.0f)
-        GLES20.glUniform3f(prog.uAmbientBottom, 0.32f, 0.35f, 0.44f)
+        GLES20.glUniform1f(prog.uFogDensity, 0.014f)
+        when (targetTrack) {
+            TrackType.CANYON -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 1.0f, 0.84f, 0.68f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.44f, 0.24f, 0.20f)
+            }
+            TrackType.VOLCANO -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 0.90f, 0.58f, 0.50f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.54f, 0.20f, 0.12f)
+            }
+            TrackType.ARCTIC -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 0.84f, 0.96f, 1.0f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.30f, 0.46f, 0.60f)
+            }
+            TrackType.MOON -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 0.86f, 0.92f, 1.0f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.18f, 0.22f, 0.34f)
+            }
+            else -> {
+                GLES20.glUniform3f(prog.uAmbientTop, 0.92f, 0.96f, 1.0f)
+                GLES20.glUniform3f(prog.uAmbientBottom, 0.30f, 0.36f, 0.42f)
+            }
+        }
 
         // 1. Sky backdrop aligned behind camera view direction
         GLES20.glDepthMask(false)
@@ -229,7 +250,7 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
             frontWheelX = halfWB,
             frontWheelY = wheelY,
             wheelRotationRad = elapsedSec * 1.4f,
-            isNitroActive = false,
+            isNitroActive = sin(elapsedSec * 1.3f) > 0.25f,
             timeSec = elapsedSec,
             groundYUnderVehicle = 0f,
             speedMs = 0f,
@@ -266,6 +287,80 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
             GLES20.glDisable(GLES20.GL_BLEND)
             prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
         }
+
+        // 5. Live Track-Specific Atmospheric Weather Preview around the Garage Podium
+        buildTrackWeatherPreview(targetTrack, elapsedSec)
+        if (!weatherPreviewMesh.isEmpty()) {
+            prog.setMaterialMode(ShaderProgram.MAT_EFFECT)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glUniform1f(prog.uAlpha, 0.72f)
+            Matrix.setIdentityM(matrix.model, 0)
+            val weatherMvp = matrix.computeMvp()
+            GLES20.glUniformMatrix4fv(prog.uMvpMatrix, 1, false, weatherMvp, 0)
+            GLES20.glUniformMatrix4fv(prog.uModelMatrix, 1, false, matrix.model, 0)
+            weatherPreviewMesh.draw(prog)
+            GLES20.glDepthMask(true)
+            GLES20.glUniform1f(prog.uAlpha, 1.0f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            prog.setMaterialMode(ShaderProgram.MAT_TERRAIN)
+        }
+    }
+
+    private fun buildTrackWeatherPreview(track: TrackType, elapsedSec: Float) {
+        weatherPreviewMesh.clear()
+        val span = 8.4f
+        val count = 34
+        for (i in 0 until count) {
+            val sx0 = ((i * 1.93f) % span) - span * 0.5f
+            val sz0 = ((i * 2.57f) % span) - span * 0.5f
+            val sy0 = (i * 0.67f) % 4.4f
+            when (track) {
+                TrackType.ARCTIC -> {
+                    val x = (((sx0 - elapsedSec * 1.1f + sin(elapsedSec * 1.6f + i) * 0.35f) + span * 0.5f) % span + span) % span - span * 0.5f
+                    val y = 0.2f + (((sy0 - elapsedSec * 1.35f) % 4.2f + 4.2f) % 4.2f)
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.048f, 0.048f, 0.048f, 3, 5, Color(0xFFF8FAFC), emissive = 0.90f)
+                }
+                TrackType.FOREST -> {
+                    val x = (((sx0 - elapsedSec * 0.95f) + span * 0.5f) % span + span) % span - span * 0.5f
+                    val y = 0.1f + (((sy0 - elapsedSec * 4.8f) % 4.4f + 4.4f) % 4.4f)
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.022f, 0.22f, 0.022f, 3, 5, Color(0xFFBAE6FD), emissive = 0.72f)
+                    if (i % 5 == 0) {
+                        val fy = 0.7f + sin(elapsedSec * 1.8f + i) * 0.45f
+                        weatherPreviewMesh.addSphere(-sx0 * 0.75f, fy, sz0 * 0.75f, 0.045f, 0.045f, 0.045f, 3, 5, Color(0xFFBEF264), emissive = 0.95f)
+                    }
+                }
+                TrackType.CANYON -> {
+                    val x = (((sx0 - elapsedSec * 3.8f) + span * 0.5f) % span + span) % span - span * 0.5f
+                    val y = 0.3f + (sy0 * 0.72f) + sin(elapsedSec * 2.1f + i) * 0.18f
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.28f, 0.028f, 0.028f, 3, 5, Color(0xFFFDE68A), emissive = 0.55f)
+                }
+                TrackType.VOLCANO -> {
+                    val x = sx0 + sin(elapsedSec * 2.0f + i) * 0.45f
+                    val y = 0.15f + (((sy0 + elapsedSec * (1.25f + (i % 3) * 0.35f)) % 4.2f + 4.2f) % 4.2f)
+                    val col = if (i % 2 == 0) Color(0xFFFF6D00) else Color(0xFFFFD166)
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.046f, 0.046f, 0.046f, 3, 5, col, emissive = 0.98f)
+                }
+                TrackType.COUNTRYSIDE -> {
+                    val x = (((sx0 - elapsedSec * 0.75f) + span * 0.5f) % span + span) % span - span * 0.5f
+                    val y = 0.4f + ((sy0 + sin(elapsedSec * 1.3f + i) * 0.45f + 4.0f) % 4.0f)
+                    val col = if (i % 3 == 0) Color(0xFFFEF08A) else Color(0xFFFDE68A)
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.036f, 0.036f, 0.036f, 3, 5, col, emissive = 0.85f)
+                }
+                TrackType.MOON -> {
+                    val y = 0.5f + ((sy0 + sin(elapsedSec * 0.8f + i) * 0.35f + 4.0f) % 4.0f)
+                    val col = if (i % 6 == 0) Color(0xFF38BDF8) else Color(0xFFCBD5E1)
+                    weatherPreviewMesh.addSphere(sx0, y, sz0, 0.035f, 0.035f, 0.035f, 3, 5, col, emissive = 0.88f)
+                }
+                TrackType.NEON_CITY -> {
+                    val x = (((sx0 - elapsedSec * 2.1f) + span * 0.5f) % span + span) % span - span * 0.5f
+                    val y = 0.25f + (((sy0 - elapsedSec * 3.9f) % 4.3f + 4.3f) % 4.3f)
+                    val col = if (i % 2 == 0) Color(0xFF00FFFF) else Color(0xFFFF00FF)
+                    weatherPreviewMesh.addSphere(x, y, sz0, 0.025f, 0.24f, 0.025f, 3, 5, col, emissive = 0.96f)
+                }
+            }
+        }
     }
 
     private fun rebuildStageMesh(track: TrackType) {
@@ -278,7 +373,15 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
         val innerRadius = 2.46f
         val topColor = track.groundCap
         val sideColor = track.groundFill
-        val neonRing = Color(0xFF00E5FF)
+        val neonRing = when (track) {
+            TrackType.COUNTRYSIDE -> Color(0xFF22C55E)
+            TrackType.FOREST -> Color(0xFF10B981)
+            TrackType.CANYON -> Color(0xFFF97316)
+            TrackType.ARCTIC -> Color(0xFF38BDF8)
+            TrackType.VOLCANO -> Color(0xFFEF4444)
+            TrackType.NEON_CITY -> Color(0xFF00FFFF)
+            TrackType.MOON -> Color(0xFF818CF8)
+        }
 
         // Glossy showroom inner floor overlay & brushed trim ring
         for (i in 0 until segments) {
@@ -290,8 +393,8 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
                 0f, 0.014f, 0f,
                 c1 * (innerRadius - 0.04f), 0.014f, s1 * (innerRadius - 0.04f),
                 c0 * (innerRadius - 0.04f), 0.014f, s0 * (innerRadius - 0.04f),
-                Color(0xFF38BDF8),
-                emissive = 0.22f
+                neonRing,
+                emissive = 0.24f
             )
         }
         stageMesh.addRingY(0f, 0.018f, 0f, innerRadius - 0.04f, 0.035f, segments, Color(0xFF94A3B8))
@@ -448,15 +551,34 @@ private class GarageTurntableRenderer : GLSurfaceView.Renderer {
             TrackType.ARCTIC -> {
                 stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.38f, 1.35f, 8, Color(0xFF7DD3FC), 0.35f)
                 stageMesh.addConeY(1.85f, -0.05f, -1.55f, 0.30f, 1.00f, 8, Color(0xFFE0F2FE), 0.28f)
+                stageMesh.addCurvedTube(
+                    listOf(
+                        Triple(-7.5f, 4.2f, -11.5f),
+                        Triple(0f, 5.8f, -12.0f),
+                        Triple(7.5f, 4.4f, -11.2f)
+                    ),
+                    0.35f,
+                    Color(0xFF34D399)
+                )
             }
             TrackType.VOLCANO -> {
                 stageMesh.addConeY(-1.85f, -0.05f, -1.65f, 0.48f, 1.30f, 9, Color(0xFF1F1619))
                 stageMesh.addSphere(-1.85f, 1.15f, -1.65f, 0.16f, 0.18f, 0.16f, 4, 7, Color(0xFFFF5400), 0.95f)
+                stageMesh.addRingY(0f, -0.42f, 0f, radius + 0.55f, 0.22f, 24, Color(0xFFFF5400), emissive = 0.85f)
             }
             TrackType.MOON -> {
                 stageMesh.addRingY(-1.85f, 0.04f, -1.65f, 0.45f, 0.12f, 14, Color(0xFF475569))
                 stageMesh.addCylinderY(1.85f, -0.05f, -1.55f, 0.08f, 0.06f, 1.15f, 8, Color(0xFF1E293B))
                 stageMesh.addSphere(1.85f, 1.15f, -1.55f, 0.14f, 0.14f, 0.14f, 5, 9, Color(0xFF00E5FF), 0.95f)
+                stageMesh.addSphere(-6.2f, 5.2f, -14.0f, 1.35f, 1.35f, 1.35f, 10, 14, Color(0xFF2563EB), 0.45f)
+            }
+            TrackType.NEON_CITY -> {
+                stageMesh.addRoundedBox(-1.85f, 0.80f, -1.65f, 0.56f, 1.75f, 0.56f, 0.05f, Color(0xFF1E1B4B))
+                stageMesh.addRoundedBox(-1.85f, 1.35f, -1.65f, 0.60f, 0.14f, 0.60f, 0.03f, Color(0xFF00FFFF), 0.95f)
+                stageMesh.addRoundedBox(1.85f, 0.62f, -1.55f, 0.48f, 1.35f, 0.48f, 0.05f, Color(0xFF240046))
+                stageMesh.addRoundedBox(1.85f, 1.05f, -1.55f, 0.52f, 0.12f, 0.52f, 0.03f, Color(0xFFFF00FF), 0.95f)
+                stageMesh.addRingY(0f, -0.40f, 0f, radius + 0.58f, 0.14f, 28, Color(0xFFFF00FF), emissive = 0.90f)
+                stageMesh.addSphere(0f, 4.4f, -14.0f, 2.2f, 2.2f, 0.6f, 8, 14, Color(0xFFFF007F), 0.90f)
             }
         }
     }

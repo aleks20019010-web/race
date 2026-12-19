@@ -112,6 +112,7 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFFC85D32)
             TrackType.ARCTIC -> Color(0xFFCBE8F6)
             TrackType.VOLCANO -> Color(0xFF281B1D)
+            TrackType.NEON_CITY -> Color(0xFF240046)
             TrackType.MOON -> Color(0xFF565E75)
         }
         val midHillColor = when (trackType) {
@@ -120,6 +121,7 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFFB34B2E)
             TrackType.ARCTIC -> Color(0xFFB2D9EE)
             TrackType.VOLCANO -> Color(0xFF22171A)
+            TrackType.NEON_CITY -> Color(0xFF1A0036)
             TrackType.MOON -> Color(0xFF495167)
         }
         val backHillColor = when (trackType) {
@@ -128,6 +130,7 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFF983829)
             TrackType.ARCTIC -> Color(0xFF93C3DF)
             TrackType.VOLCANO -> Color(0xFF1A1114)
+            TrackType.NEON_CITY -> Color(0xFF120026)
             TrackType.MOON -> Color(0xFF3A4154)
         }
         val roadCenterColor = when (trackType) {
@@ -136,6 +139,7 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFFD97742)
             TrackType.ARCTIC -> Color(0xFFD7EFFA)
             TrackType.VOLCANO -> Color(0xFF32272A)
+            TrackType.NEON_CITY -> Color(0xFF1E1B4B)
             TrackType.MOON -> Color(0xFF6B738C)
         }
         val roadEdgeColor = lerp(roadCenterColor, shoulderColor, 0.36f)
@@ -145,6 +149,7 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFFFFCC80)
             TrackType.ARCTIC -> Color(0xFF7DD3FC)
             TrackType.VOLCANO -> Color(0xFFFF6D00)
+            TrackType.NEON_CITY -> Color(0xFF00FFFF)
             TrackType.MOON -> Color(0xFF94A3B8)
         }
         val soilColor = trackType.groundFill
@@ -152,13 +157,14 @@ object WorldMesh3D {
             TrackType.CANYON -> Color(0xFFC25934)
             TrackType.VOLCANO -> Color(0xFFFF5400)
             TrackType.ARCTIC -> Color(0xFF569EC4)
+            TrackType.NEON_CITY -> Color(0xFFFF00FF)
             else -> Color(
                 red = (soilColor.red * 0.78f).coerceIn(0f, 1f),
                 green = (soilColor.green * 0.78f).coerceIn(0f, 1f),
                 blue = (soilColor.blue * 0.78f).coerceIn(0f, 1f)
             )
         }
-        val strataEmissive = if (trackType == TrackType.VOLCANO) 0.85f else 0f
+        val strataEmissive = if (trackType == TrackType.VOLCANO || trackType == TrackType.NEON_CITY) 0.85f else 0f
         val deepRock = Color(
             red = (soilColor.red * 0.45f).coerceIn(0f, 1f),
             green = (soilColor.green * 0.45f).coerceIn(0f, 1f),
@@ -225,7 +231,7 @@ object WorldMesh3D {
             )
 
             // Rounded roadside verges / shoulders
-            val shoulderEmissive = if (trackType == TrackType.VOLCANO) 0.22f else 0f
+            val shoulderEmissive = if (trackType == TrackType.VOLCANO || trackType == TrackType.NEON_CITY) 0.34f else 0f
             val nShF0 = normalize3(n0x, n0y * 0.90f, 0.36f)
             val nShF1 = normalize3(n1x, n1y * 0.90f, 0.36f)
             emitSmoothStrip(
@@ -252,7 +258,7 @@ object WorldMesh3D {
                     x1 - 0.06f, y1 + crown1 + 0.018f, -0.14f,
                     x0 + 0.06f, y0 + crown0 + 0.018f, -0.14f,
                     stripeColor,
-                    emissive = if (trackType == TrackType.VOLCANO) 0.55f else 0f
+                    emissive = if (trackType == TrackType.VOLCANO || trackType == TrackType.NEON_CITY) 0.78f else 0f
                 )
             }
 
@@ -386,7 +392,11 @@ object WorldMesh3D {
         var px = startProp
         while (px <= toX.toInt()) {
             val fx = px.toFloat()
-            if (terrain.bridgeAt(fx) == null) {
+            val clearOfBridgeAndRamp = terrain.bridgeAt(fx) == null &&
+                terrain.bridgeAt(fx - 3.5f) == null &&
+                terrain.bridgeAt(fx + 3.5f) == null &&
+                terrain.rampAt(fx) == null
+            if (clearOfBridgeAndRamp) {
                 WorldProps3D.addGroundedProps(
                     mesh = mesh,
                     foliageMesh = foliageMesh,
@@ -581,6 +591,7 @@ object WorldMesh3D {
             TrackType.FOREST -> Color(0xFF0D9488) to 0.12f
             TrackType.ARCTIC -> Color(0xFF38BDF8) to 0.25f
             TrackType.VOLCANO -> Color(0xFFFF5400) to 0.92f
+            TrackType.NEON_CITY -> Color(0xFF7C3AED) to 0.48f
             else -> return
         }
         val step = 1.5f
@@ -612,6 +623,7 @@ object WorldMesh3D {
             TrackType.COUNTRYSIDE -> Color(0xFF38BDF8) to 0.16f
             TrackType.FOREST -> Color(0xFF2DD4BF) to 0.14f
             TrackType.ARCTIC -> Color(0xFFBAE6FD) to 0.28f
+            TrackType.NEON_CITY -> Color(0xFF00FFFF) to 0.42f
             else -> return
         }
         val startP = (((fromX / 18f).toInt()) * 18).coerceAtLeast(18)
@@ -847,6 +859,28 @@ object WorldMesh3D {
                 mesh.addSphere(26f, 18f, zSky + 4f, 4.8f, 4.8f, 2.5f, 8, 16, Color(0xFF38BDF8), 0.92f)
                 mesh.addSphere(25.2f, 18.8f, zSky + 6.4f, 2.2f, 1.6f, 0.5f, 5, 10, Color(0xFF1FE074), 0.88f)
             }
+            TrackType.NEON_CITY -> {
+                // Retro synthwave horizon sun + cyber grid beams
+                mesh.addSphere(18f, 15.5f, zSky + 3.4f, 9.5f, 9.5f, 1.2f, 8, 16, Color(0xFFFF007F), 0.90f)
+                mesh.addSphere(18f, 17.5f, zSky + 4.4f, 6.2f, 6.2f, 1.4f, 8, 16, Color(0xFFFF9E00), 1.0f)
+                for (band in 0..3) {
+                    val by = 11.5f + band * 1.65f
+                    mesh.addQuad(
+                        8f, by - 0.25f, zSky + 5.8f,
+                        28f, by - 0.25f, zSky + 5.8f,
+                        28f, by + 0.25f, zSky + 5.8f,
+                        8f, by + 0.25f, zSky + 5.8f,
+                        bot,
+                        1.0f
+                    )
+                }
+                for (i in 0..24) {
+                    val sx = ((i * 29) % 96) - 48f
+                    val sy = ((i * 11) % 24) + 14f
+                    val col = if (i % 2 == 0) Color(0xFF00FFFF) else Color(0xFFFF00FF)
+                    mesh.addSphere(sx, sy, zSky + 2.2f, 0.22f, 0.22f, 0.14f, 3, 5, col, 1.0f)
+                }
+            }
         }
     }
 
@@ -943,6 +977,56 @@ object WorldMesh3D {
             mesh.addRoundedBox(0f, 0.34f, 0f, 0.88f, 0.12f, 0.88f, 0.04f, Color(0xFF78350F))
             mesh.addRoundedBox(0f, -0.34f, 0f, 0.88f, 0.12f, 0.88f, 0.04f, Color(0xFF78350F))
         }
+    }
+
+    fun buildBarricadeMesh(mesh: MeshBuffer) {
+        mesh.clear()
+        val legColor = Color(0xFF334155)
+        val hazardOrange = Color(0xFFFF6B1A)
+        val stripeWhite = Color(0xFFF8FAFC)
+        // A-frame steel legs on near/far edge of road
+        for (zPos in floatArrayOf(-0.62f, 0.62f)) {
+            mesh.addBeam(-0.26f, -0.56f, zPos, 0f, 0.52f, zPos, 0.055f, legColor)
+            mesh.addBeam(0.26f, -0.56f, zPos, 0f, 0.52f, zPos, 0.055f, legColor)
+        }
+        // Striped horizontal smash boards
+        mesh.addRoundedBox(0f, 0.28f, 0f, 0.22f, 0.30f, 1.48f, 0.04f, hazardOrange)
+        mesh.addRoundedBox(0f, 0.28f, -0.28f, 0.25f, 0.31f, 0.26f, 0.02f, stripeWhite, 0.35f)
+        mesh.addRoundedBox(0f, 0.28f, 0.28f, 0.25f, 0.31f, 0.26f, 0.02f, stripeWhite, 0.35f)
+        mesh.addRoundedBox(0f, -0.14f, 0f, 0.20f, 0.24f, 1.44f, 0.04f, Color(0xFFB45309))
+    }
+
+    fun buildBoulderMesh(mesh: MeshBuffer, trackType: TrackType) {
+        mesh.clear()
+        val primary = when (trackType) {
+            TrackType.ARCTIC -> Color(0xFFBAE6FD)
+            TrackType.CANYON -> Color(0xFFC25934)
+            TrackType.VOLCANO -> Color(0xFF27272A)
+            TrackType.NEON_CITY -> Color(0xFF1E1B4B)
+            TrackType.MOON -> Color(0xFF94A3B8)
+            else -> Color(0xFF64748B)
+        }
+        val accent = when (trackType) {
+            TrackType.ARCTIC -> Color(0xFFE0F2FE)
+            TrackType.VOLCANO -> Color(0xFFFF6D00)
+            TrackType.NEON_CITY -> Color(0xFF00FFFF)
+            else -> Color(0xFF475569)
+        }
+        val emissive = if (trackType == TrackType.VOLCANO || trackType == TrackType.NEON_CITY) 0.78f else if (trackType == TrackType.ARCTIC) 0.25f else 0f
+        mesh.addOrganicRock(0f, -0.04f, 0f, 0.62f, 0.48f, 0.72f, 17, 4, 8, primary)
+        mesh.addOrganicRock(0.20f, 0.14f, 0.18f, 0.34f, 0.30f, 0.36f, 31, 3, 6, accent, emissive = emissive)
+        mesh.addOrganicRock(-0.22f, -0.16f, -0.20f, 0.32f, 0.26f, 0.34f, 43, 3, 6, primary)
+    }
+
+    fun buildTireSpringMesh(mesh: MeshBuffer) {
+        mesh.clear()
+        val rubber = Color(0xFF1E293B)
+        val springYellow = Color(0xFFFFC82C)
+        val rimCyan = Color(0xFF00E5FF)
+        mesh.addCylinderY(0f, -0.28f, 0f, 0.54f, 0.54f, 0.20f, 16, rubber)
+        mesh.addCylinderY(0f, -0.08f, 0f, 0.38f, 0.38f, 0.18f, 14, springYellow, emissive = 0.68f)
+        mesh.addCylinderY(0f, 0.10f, 0f, 0.52f, 0.48f, 0.18f, 16, rubber)
+        mesh.addRingY(0f, 0.28f, 0f, 0.46f, 0.055f, 16, rimCyan, emissive = 0.90f)
     }
 
     fun buildCoinMesh(mesh: MeshBuffer, color: Color) {

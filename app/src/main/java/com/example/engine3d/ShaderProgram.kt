@@ -26,6 +26,9 @@ class ShaderProgram {
     val uDirtFactor: Int
     val uDirtColor: Int
     val uSwayAmp: Int
+    val uHeadlightPos: Int
+    val uHeadlightDir: Int
+    val uHeadlightPower: Int
 
     init {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
@@ -64,6 +67,9 @@ class ShaderProgram {
         uDirtFactor = GLES20.glGetUniformLocation(programId, "uDirtFactor")
         uDirtColor = GLES20.glGetUniformLocation(programId, "uDirtColor")
         uSwayAmp = GLES20.glGetUniformLocation(programId, "uSwayAmp")
+        uHeadlightPos = GLES20.glGetUniformLocation(programId, "uHeadlightPos")
+        uHeadlightDir = GLES20.glGetUniformLocation(programId, "uHeadlightDir")
+        uHeadlightPower = GLES20.glGetUniformLocation(programId, "uHeadlightPower")
     }
 
     fun use(timeSec: Float = 0f, nightFactor: Float = 0f, speedFactor: Float = 0f) {
@@ -76,6 +82,9 @@ class ShaderProgram {
         GLES20.glUniform1f(uDirtFactor, 0f)
         GLES20.glUniform3f(uDirtColor, 0.36f, 0.25f, 0.16f)
         GLES20.glUniform1f(uSwayAmp, 0f)
+        GLES20.glUniform3f(uHeadlightPos, 0f, 0f, 0f)
+        GLES20.glUniform3f(uHeadlightDir, 1f, 0f, 0f)
+        GLES20.glUniform1f(uHeadlightPower, 0f)
     }
 
     fun setMaterialMode(mode: Float) {
@@ -152,6 +161,9 @@ class ShaderProgram {
             uniform float uSpeedFactor;
             uniform float uDirtFactor;
             uniform vec3 uDirtColor;
+            uniform vec3 uHeadlightPos;
+            uniform vec3 uHeadlightDir;
+            uniform float uHeadlightPower;
 
             varying vec3 vWorldPos;
             varying vec3 vLocalPos;
@@ -294,6 +306,18 @@ class ShaderProgram {
                 float dayScale = mix(1.0, 0.35, clamp(uNightFactor, 0.0, 1.0));
                 vec3 lit = baseColor * (ambient * 0.52 * dayScale + (diff * 0.85 + wrapDiff + bounce) * dayScale) +
                            (vec3(1.0, 0.97, 0.92) * (specSharp + specBroad) * mix(1.0, 0.58, uNightFactor) + skyRefl * dayScale);
+
+                // Dynamic night headlight cone illumination on road, cliffs, bridges & props
+                if (uHeadlightPower > 0.01) {
+                    vec3 toFrag = vWorldPos - uHeadlightPos;
+                    float spotDist = length(toFrag);
+                    vec3 spotDirNorm = toFrag / max(spotDist, 0.001);
+                    float spotCone = smoothstep(0.76, 0.96, dot(spotDirNorm, normalize(uHeadlightDir)));
+                    float spotAtten = 1.0 / (1.0 + spotDist * 0.065 + spotDist * spotDist * 0.0075);
+                    float facing = mix(0.45, 1.0, max(dot(n, -spotDirNorm), 0.0));
+                    lit += baseColor * vec3(1.0, 0.96, 0.80) * (spotCone * spotAtten * facing * uHeadlightPower * 2.25) +
+                           vec3(1.0, 0.96, 0.82) * (spotCone * spotAtten * uHeadlightPower * 0.24);
+                }
 
                 // Volumetric God Rays & Sun Shaft Scattering
                 float sunScatter = pow(max(dot(v, l), 0.0), 18.0) * 0.38 * (1.0 - uNightFactor * 0.85);

@@ -31,7 +31,8 @@ enum class WeatherCondition(
     BLIZZARD("МЕТЕЛЬ", 0.72f, 1.26f),
     SANDSTORM("ПЫЛЬНАЯ БУРЯ", 0.84f, 1.22f),
     EMBER_WIND("ПЕПЕЛЬНЫЙ ВЕТЕР", 0.87f, 1.16f),
-    SOLAR_GUST("СОЛН. ВЕТЕР", 0.96f, 1.04f)
+    SOLAR_GUST("СОЛН. ВЕТЕР", 0.96f, 1.04f),
+    HURRICANE("УРАГАННЫЙ ВЕТЕР", 0.65f, 1.48f)
 }
 
 data class WeatherState(
@@ -74,11 +75,20 @@ data class StuntRamp(
     }
 }
 
+enum class ObstacleKind {
+    WOOD_CRATE,
+    NITRO_BARREL,
+    BARRICADE,
+    BOULDER,
+    TIRE_SPRING
+}
+
 data class CrateSpawn(
     val id: Int,
     val x: Float,
     val y: Float,
-    val isNitroBarrel: Boolean,
+    val isNitroBarrel: Boolean = false,
+    val kind: ObstacleKind = if (isNitroBarrel) ObstacleKind.NITRO_BARREL else ObstacleKind.WOOD_CRATE,
     var smashed: Boolean = false
 )
 
@@ -189,6 +199,12 @@ class TerrainEngine(private val track: TrackType) {
                 val h3 = cos(x * 0.08f) * 2.4f - 2.4f
                 val h4 = sin(x * 0.76f) * 0.34f
                 (h1 + h2 + h3 + h4) * difficulty + macroMountain * 0.50f
+            }
+            else -> {
+                val h1 = sin(x * 0.15f) * 2.5f
+                val h2 = cos(x * 0.38f) * 1.2f
+                val h3 = sin(x * 0.07f) * 2.8f
+                (h1 + h2 + h3) * difficulty + macroMountain * 0.45f
             }
         }
         return raw * introBlend
@@ -306,6 +322,7 @@ class TerrainEngine(private val track: TrackType) {
             TrackType.CANYON -> WeatherCondition.SANDSTORM
             TrackType.VOLCANO -> WeatherCondition.EMBER_WIND
             TrackType.MOON -> WeatherCondition.SOLAR_GUST
+            else -> WeatherCondition.SOLAR_GUST
         }
         // First ~80m stay relatively calm, then cycle smoothly across 640m weather fronts
         val cyclePos = ((x.coerceAtLeast(0f) + 40f) % 640f) / 640f
@@ -317,7 +334,11 @@ class TerrainEngine(private val track: TrackType) {
             else -> 0.95f - ((cyclePos - 0.82f) / 0.18f) * 0.80f
         }.coerceIn(0f, 1f)
 
-        val activeCond = if (baseIntensity >= 0.36f) biomeStorm else WeatherCondition.CLEAR
+        val activeCond = when {
+            (x >= 3500f && (x.toInt() / 1000) % 2 == 1) || baseIntensity >= 0.88f -> WeatherCondition.HURRICANE
+            baseIntensity >= 0.36f -> biomeStorm
+            else -> WeatherCondition.CLEAR
+        }
         val gustOsc = sin(timeSec * 0.85f + x * 0.015f)
         val windMag = when (activeCond) {
             WeatherCondition.CLEAR -> 0.2f * gustOsc
@@ -326,6 +347,7 @@ class TerrainEngine(private val track: TrackType) {
             WeatherCondition.SANDSTORM -> (-2.9f + 1.8f * gustOsc) * baseIntensity
             WeatherCondition.EMBER_WIND -> (-2.2f + 1.4f * gustOsc) * baseIntensity
             WeatherCondition.SOLAR_GUST -> (-0.8f + 0.6f * gustOsc) * baseIntensity
+            WeatherCondition.HURRICANE -> (-6.5f + 2.8f * gustOsc) * baseIntensity
         }
         val grip = 1f - (1f - activeCond.gripMultiplier) * baseIntensity
         val drag = 1f + (activeCond.dragMultiplier - 1f) * baseIntensity
@@ -453,18 +475,32 @@ class TerrainEngine(private val track: TrackType) {
     ): List<CrateSpawn> {
         val crates = mutableListOf<CrateSpawn>()
         var id = nextCrateIdStart
-        val period = 68f
-        val firstX = (((fromX / period).toInt() + 1) * period).coerceAtLeast(36f)
+        val period = 54f
+        val firstX = (((fromX / period).toInt() + 1) * period).coerceAtLeast(34f)
         var x = firstX
         while (x < toX) {
             if (bridgeAt(x) == null && rampAt(x) == null) {
-                val isNitroBarrel = (id % 3 == 0)
+                val kind = when (id % 6) {
+                    0 -> ObstacleKind.NITRO_BARREL
+                    2 -> ObstacleKind.BARRICADE
+                    4 -> ObstacleKind.BOULDER
+                    5 -> ObstacleKind.TIRE_SPRING
+                    else -> ObstacleKind.WOOD_CRATE
+                }
+                val isNitro = kind == ObstacleKind.NITRO_BARREL
+                val yOffset = when (kind) {
+                    ObstacleKind.BARRICADE -> 0.56f
+                    ObstacleKind.BOULDER -> 0.48f
+                    ObstacleKind.TIRE_SPRING -> 0.28f
+                    else -> 0.42f
+                }
                 crates.add(
                     CrateSpawn(
                         id = id++,
                         x = x,
-                        y = heightAt(x) + 0.42f,
-                        isNitroBarrel = isNitroBarrel
+                        y = heightAt(x) + yOffset,
+                        isNitroBarrel = isNitro,
+                        kind = kind
                     )
                 )
             }

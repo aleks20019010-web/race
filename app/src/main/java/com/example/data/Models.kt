@@ -420,6 +420,133 @@ enum class BoostModule(
     }
 }
 
+enum class GadgetModule(
+    val id: String,
+    val displayName: String,
+    val tagline: String,
+    val unlockCost: Long
+) {
+    NONE(
+        id = "none",
+        displayName = "Без гаджета",
+        tagline = "Лёгкий кузов без дополнительного оборудования",
+        unlockCost = 0L
+    ),
+    HEAVY_RAM(
+        id = "heavy_ram",
+        displayName = "Усиленный таран",
+        tagline = "Ломает преграды без потери скорости и даёт +60 монет",
+        unlockCost = 3400L
+    ),
+    THRUSTER_JUMP(
+        id = "thruster_jump",
+        displayName = "Реактивный прыжок",
+        tagline = "Кнопка прыжка перелетает ямы, лужи и камни (кд 2.4с)",
+        unlockCost = 4200L
+    ),
+    MAGNET_COIL(
+        id = "magnet_coil",
+        displayName = "Магнитная катушка",
+        tagline = "Постоянно притягивает ближайшие монеты в радиусе 6м",
+        unlockCost = 3800L
+    ),
+    REPAIR_DRONE(
+        id = "repair_drone",
+        displayName = "Дрон-ремонтник",
+        tagline = "Автоматически чинит машину и даёт защиту от переворота",
+        unlockCost = 5000L
+    ),
+    LOOT_DRONE(
+        id = "loot_drone",
+        displayName = "Дрон-сборщик",
+        tagline = "Собирает монеты и канистры топлива в радиусе 12м",
+        unlockCost = 4600L
+    ),
+    BOOST_DRONE(
+        id = "boost_drone",
+        displayName = "Дрон-форсаж",
+        tagline = "Дает автоматический нитро-ускоритель при идеальном прыжке",
+        unlockCost = 5400L
+    );
+
+    companion object {
+        fun fromId(id: String): GadgetModule =
+            entries.firstOrNull { it.id == id } ?: NONE
+    }
+}
+
+data class BossSpec(
+    val id: String,
+    val name: String,
+    val title: String,
+    val trackType: TrackType,
+    val targetMeters: Long,
+    val rewardCoins: Long,
+    val rewardXp: Long,
+    val bossChassisId: String,
+    val tauntText: String
+)
+
+object BossCampaignData {
+    val bosses = listOf(
+        BossSpec(
+            id = "boss_1",
+            name = "Генерал Ржавчина",
+            title = "Властелин холмов",
+            trackType = TrackType.COUNTRYSIDE,
+            targetMeters = 2000L,
+            rewardCoins = 3500L,
+            rewardXp = 500L,
+            bossChassisId = "bus",
+            tauntText = "Мой броневик задавит тебя на первом же холме!"
+        ),
+        BossSpec(
+            id = "boss_2",
+            name = "Лесной Брат Вольф",
+            title = "Призрак Трейла",
+            trackType = TrackType.FOREST,
+            targetMeters = 2500L,
+            rewardCoins = 4200L,
+            rewardXp = 700L,
+            bossChassisId = "quad",
+            tauntText = "В лесу без полного привода делать нечего!"
+        ),
+        BossSpec(
+            id = "boss_3",
+            name = "Барон Каньона",
+            title = "Король Прыжков",
+            trackType = TrackType.CANYON,
+            targetMeters = 3000L,
+            rewardCoins = 5500L,
+            rewardXp = 950L,
+            bossChassisId = "supercar",
+            tauntText = "Попробуй перелети эту бездну на своей тачке!"
+        ),
+        BossSpec(
+            id = "boss_4",
+            name = "Титан Ледника",
+            title = "Ледяной Шторм",
+            trackType = TrackType.ARCTIC,
+            targetMeters = 3500L,
+            rewardCoins = 6800L,
+            rewardXp = 1200L,
+            bossChassisId = "monster",
+            tauntText = "Здесь все скользят, а я хозяин холода!"
+        ),
+        BossSpec(
+            id = "boss_5",
+            name = "Магма Оверлорд",
+            title = "Повелитель Кратера",
+            trackType = TrackType.VOLCANO,
+            targetMeters = 4000L,
+            rewardCoins = 9000L,
+            rewardXp = 1600L,
+            bossChassisId = "lunar",
+            tauntText = "В жерле вулкана ты сгоришь за секунду!"
+        )
+    )
+}
+
 enum class TrackType(
     val id: String,
     val displayName: String,
@@ -510,6 +637,21 @@ enum class TrackType(
         groundFill = Color(0xFF241B1E),
         groundCap = Color(0xFFFF5400)
     ),
+    NEON_CITY(
+        id = "neon_city",
+        displayName = "Neo Cyber City",
+        subtitle = "16 km Synthwave Skyline • Neon ramps & holographic towers",
+        unlockCost = 25000L,
+        summitDistanceMeters = 16_000L,
+        gravity = 9.8f,
+        gripMultiplier = 1.05f,
+        skyTop = Color(0xFF0F0524),
+        skyBottom = Color(0xFF7000FF),
+        hillBack = Color(0xFF240046),
+        hillFront = Color(0xFF3C096C),
+        groundFill = Color(0xFF10002B),
+        groundCap = Color(0xFF00FFFF)
+    ),
     MOON(
         id = "moon",
         displayName = "Lunar Crater",
@@ -560,6 +702,17 @@ object PaintPalette {
     )
 }
 
+object EffectColorPalette {
+    val swatches = listOf(
+        "#00E5FF" to "Cyber",
+        "#FF6B1A" to "Magma",
+        "#A855F7" to "Plasma",
+        "#1FE074" to "Venom",
+        "#FF3B5C" to "Crimson",
+        "#FFC82C" to "Solar"
+    )
+}
+
 data class VehicleStatsSummary(
     val topSpeedKmh: Int,
     val climbRating: Float,
@@ -600,12 +753,15 @@ data class CustomBuild(
     val aeroId: String = AeroModule.NONE.id,
     val suspensionKitId: String = SuspensionKit.STANDARD.id,
     val boostModId: String = BoostModule.STOCK.id,
+    val gadgetId: String = GadgetModule.NONE.id,
     val paintHex: String = ChassisType.BUGGY.defaultPaintHex,
     val engineLevel: Int = 1,
     val suspensionLevel: Int = 1,
     val tiresLevel: Int = 1,
     val fuelTankLevel: Int = 1,
     val nitroLevel: Int = 1,
+    val exhaustFlameHex: String = "#00E5FF",
+    val neonGlowHex: String = "#A855F7",
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     fun levelOf(part: UpgradePart): Int = when (part) {
@@ -615,6 +771,75 @@ data class CustomBuild(
         UpgradePart.FUEL_TANK -> fuelTankLevel
         UpgradePart.NITRO -> nitroLevel
     }.coerceIn(1, 10)
+}
+
+data class WeeklyTournamentSpec(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val trackType: TrackType,
+    val targetMeters: Long,
+    val rewardCoins: Long,
+    val rewardXp: Long
+)
+
+data class WeeklyLeagueEntry(
+    val rank: Int,
+    val driverName: String,
+    val leagueTier: String,
+    val distanceMeters: Long,
+    val isPlayer: Boolean = false
+)
+
+object WeeklyTournamentData {
+    val currentTournament = WeeklyTournamentSpec(
+        id = "tourney_synthwave_2026",
+        title = "Кибернетический Гран-При",
+        subtitle = "Преодолейте 3500м по неоновому городу без аварий",
+        trackType = TrackType.NEON_CITY,
+        targetMeters = 3500L,
+        rewardCoins = 10_000L,
+        rewardXp = 2000L
+    )
+
+    private val leagueRivals = listOf(
+        Triple("CyberMax", "Алмаз", 3850L),
+        Triple("NeonValkyrie", "Золото", 3420L),
+        Triple("TurboDrifter", "Серебро", 2680L),
+        Triple("PixelRacer", "Серебро", 1750L),
+        Triple("RookieBot", "Бронза", 920L)
+    )
+
+    fun leagueTierFor(distanceMeters: Long): String = when {
+        distanceMeters >= 3500L -> "Алмаз"
+        distanceMeters >= 2500L -> "Золото"
+        distanceMeters >= 1500L -> "Серебро"
+        else -> "Бронза"
+    }
+
+    fun buildLeaderboard(
+        playerBestMeters: Long,
+        playerName: String = "Вы"
+    ): List<WeeklyLeagueEntry> {
+        val raw = leagueRivals.map { (name, tier, dist) ->
+            WeeklyLeagueEntry(
+                rank = 0,
+                driverName = name,
+                leagueTier = tier,
+                distanceMeters = dist,
+                isPlayer = false
+            )
+        } + WeeklyLeagueEntry(
+            rank = 0,
+            driverName = playerName,
+            leagueTier = leagueTierFor(playerBestMeters),
+            distanceMeters = playerBestMeters.coerceAtLeast(0L),
+            isPlayer = true
+        )
+        return raw
+            .sortedWith(compareByDescending<WeeklyLeagueEntry> { it.distanceMeters }.thenByDescending { it.isPlayer })
+            .mapIndexed { index, entry -> entry.copy(rank = index + 1) }
+    }
 }
 
 enum class MissionType(
@@ -661,6 +886,13 @@ data class RunSummaryStats(
     val wheelieSeconds: Int = 0,
     val boostsHit: Int = 0,
     val maxCombo: Int = 1,
+    val chestsEarned: Int = 0,
+    val dailyChallengeCompletedKey: String? = null,
+    val dailyChallengeRewardCoins: Long = 0L,
+    val duelWon: Boolean = false,
+    val duelBonusCoins: Long = 0L,
+    val tournamentCompletedId: String? = null,
+    val tournamentRewardCoins: Long = 0L,
     val endReason: String
 )
 
@@ -668,6 +900,10 @@ data class PlayerProfile(
     val coins: Long = 3500L,
     val totalDistanceMeters: Long = 0L,
     val totalCoinsEarned: Long = 0L,
+    val driverXp: Long = 0L,
+    val winStreak: Int = 0,
+    val chestsOpened: Int = 0,
+    val dailyCompletedKey: String = "",
     val bestDistances: Map<String, Long> = emptyMap(),
     val selectedBuildId: Long = 1L,
     val selectedTrackId: String = TrackType.COUNTRYSIDE.id,
@@ -677,11 +913,13 @@ data class PlayerProfile(
         "drive:${DriveMode.RWD.id}",
         "aero:${AeroModule.NONE.id}",
         "susp:${SuspensionKit.STANDARD.id}",
-        "boost:${BoostModule.STOCK.id}"
+        "boost:${BoostModule.STOCK.id}",
+        "gadget:${GadgetModule.NONE.id}"
     ),
     val unlockedTracks: Set<String> = setOf(TrackType.COUNTRYSIDE.id),
     val missionTiers: Map<String, Int> = emptyMap(),
-    val missionProgress: Map<String, Long> = emptyMap()
+    val missionProgress: Map<String, Long> = emptyMap(),
+    val defeatedBosses: Set<String> = emptySet()
 ) {
     fun bestDistanceFor(track: TrackType): Long = bestDistances[track.id] ?: 0L
     fun missionTier(mission: MissionType): Int = (missionTiers[mission.id] ?: 1).coerceAtLeast(1)

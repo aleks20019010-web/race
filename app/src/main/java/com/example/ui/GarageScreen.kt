@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Construction
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -37,10 +39,13 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Landscape
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MilitaryTech
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,15 +88,23 @@ import com.example.data.AeroModule
 import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
+import com.example.data.DailyChallengeSpec
 import com.example.data.DriveMode
+import com.example.data.DriverRank
+import com.example.data.EffectColorPalette
+import com.example.data.GadgetModule
 import com.example.data.MissionType
 import com.example.data.PaintPalette
 import com.example.data.PlayerProfile
 import com.example.data.RaceRun
 import com.example.data.SuspensionKit
+import com.example.data.TrackCalibration
 import com.example.data.TrackType
 import com.example.data.UiState
 import com.example.data.UpgradePart
+import com.example.data.WeeklyLeagueEntry
+import com.example.data.WeeklyTournamentData
+import com.example.data.WeeklyTournamentSpec
 import com.example.data.WheelType
 import com.example.data.computeVehicleStats
 import com.example.engine3d.Garage3DShowcase
@@ -117,7 +130,10 @@ private enum class GarageTab(val label: String, val icon: ImageVector) {
 @Composable
 fun GarageScreen(
     viewModel: GarageViewModel,
-    onStartRace: (GarageDashboardData) -> Unit
+    onStartRace: (GarageDashboardData) -> Unit,
+    onStartDuel: (GarageDashboardData) -> Unit = {},
+    onStartDailyChallenge: (GarageDashboardData, DailyChallengeSpec) -> Unit = { _, _ -> },
+    onStartTournament: (GarageDashboardData, WeeklyTournamentSpec) -> Unit = { _, _ -> }
 ) {
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
@@ -165,12 +181,25 @@ fun GarageScreen(
             }
             is UiState.Success -> {
                 val data = state.data
+                val autoCalibrate by viewModel.autoCalibrateOnStart.collectAsStateWithLifecycle()
+                val dailyChallenge = remember(data.profile.dailyCompletedKey) { viewModel.todayDailyChallenge() }
                 GarageContent(
                     data = data,
+                    dailyChallenge = dailyChallenge,
+                    autoCalibrate = autoCalibrate,
                     selectedTab = selectedTab,
                     onSelectTab = { selectedTab = it },
                     viewModel = viewModel,
-                    onStartRace = { onStartRace(data) },
+                    onStartRace = { viewModel.prepareAndStartRace(data, onStartRace) },
+                    onStartDuel = { viewModel.prepareAndStartRace(data, onStartDuel) },
+                    onStartDaily = { viewModel.prepareDailyChallengeRace(data, onStartDailyChallenge) },
+                    onStartTournament = {
+                        viewModel.prepareTournamentRace(
+                            data = data,
+                            tournament = WeeklyTournamentData.currentTournament,
+                            onReady = onStartTournament
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -183,10 +212,15 @@ fun GarageScreen(
 @Composable
 private fun GarageContent(
     data: GarageDashboardData,
+    dailyChallenge: DailyChallengeSpec,
+    autoCalibrate: Boolean,
     selectedTab: GarageTab,
     onSelectTab: (GarageTab) -> Unit,
     viewModel: GarageViewModel,
     onStartRace: () -> Unit,
+    onStartDuel: () -> Unit,
+    onStartDaily: () -> Unit,
+    onStartTournament: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -198,7 +232,7 @@ private fun GarageContent(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Left Pane: 3D Vehicle Turntable, Track Quick-Pick, & Race CTA
+                // Left Pane: 3D Vehicle Turntable, Track Quick-Pick, Auto-Calib, & Race CTA
                 Column(
                     modifier = Modifier
                         .weight(0.92f)
@@ -221,10 +255,34 @@ private fun GarageContent(
                         onSwitchTrack = { onSelectTab(GarageTab.TRACKS) }
                     )
 
-                    RaceCtaButton(
-                        track = data.activeTrackType,
-                        onStartRace = onStartRace
+                    TrackCalibrationBar(
+                        data = data,
+                        autoCalibrate = autoCalibrate,
+                        onToggleAuto = { viewModel.setAutoCalibrateOnStart(!autoCalibrate) },
+                        onCalibrateNow = { viewModel.calibrateBuildNow(data) }
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DailyChallengeMiniButton(
+                            daily = dailyChallenge,
+                            completed = data.profile.dailyCompletedKey == dailyChallenge.dayKey,
+                            onClick = onStartDaily,
+                            modifier = Modifier.weight(0.85f)
+                        )
+                        DuelRaceMiniButton(
+                            onClick = onStartDuel,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        RaceCtaButton(
+                            track = data.activeTrackType,
+                            onStartRace = onStartRace,
+                            modifier = Modifier.weight(1.1f)
+                        )
+                    }
                 }
 
                 val claimableMissions = MissionType.entries.count { mission ->
@@ -245,8 +303,11 @@ private fun GarageContent(
                     Spacer(modifier = Modifier.height(8.dp))
                     GarageTabBody(
                         data = data,
+                        dailyChallenge = dailyChallenge,
                         selectedTab = selectedTab,
                         viewModel = viewModel,
+                        onStartDaily = onStartDaily,
+                        onStartTournament = onStartTournament,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -276,11 +337,40 @@ private fun GarageContent(
                 )
                 GarageTabBody(
                     data = data,
+                    dailyChallenge = dailyChallenge,
                     selectedTab = selectedTab,
                     viewModel = viewModel,
+                    onStartDaily = onStartDaily,
+                    onStartTournament = onStartTournament,
                     modifier = Modifier.weight(1f)
                 )
-                RaceCtaButton(track = data.activeTrackType, onStartRace = onStartRace)
+                TrackCalibrationBar(
+                    data = data,
+                    autoCalibrate = autoCalibrate,
+                    onToggleAuto = { viewModel.setAutoCalibrateOnStart(!autoCalibrate) },
+                    onCalibrateNow = { viewModel.calibrateBuildNow(data) }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DailyChallengeMiniButton(
+                        daily = dailyChallenge,
+                        completed = data.profile.dailyCompletedKey == dailyChallenge.dayKey,
+                        onClick = onStartDaily,
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    DuelRaceMiniButton(
+                        onClick = onStartDuel,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    RaceCtaButton(
+                        track = data.activeTrackType,
+                        onStartRace = onStartRace,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                }
             }
         }
     }
@@ -291,25 +381,94 @@ private fun GarageHeaderRow(
     profile: PlayerProfile,
     activeBuild: CustomBuild
 ) {
+    val rank = DriverRank.forXp(profile.driverXp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "HILL RUSH 3D",
-                style = MaterialTheme.typography.headlineSmall,
-                color = SunsetOrange,
-                maxLines = 1
-            )
-            Text(
-                text = activeBuild.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "HILL RUSH 3D",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = SunsetOrange,
+                    maxLines = 1
+                )
+                Surface(
+                    color = TurboCyan.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .border(1.dp, TurboCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .testTag("driver_rank_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MilitaryTech,
+                            contentDescription = "Ранг гонщика",
+                            tint = TurboCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = rank.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurboCyan,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = activeBuild.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (profile.winStreak > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = "Серия побед",
+                            tint = SunsetOrange,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "x${profile.winStreak}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SunsetOrange,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (profile.chestsOpened > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.CardGiftcard,
+                            contentDescription = "Сундуки",
+                            tint = TrophyGold,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = "${profile.chestsOpened}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TrophyGold
+                        )
+                    }
+                }
+            }
         }
 
         Surface(
@@ -400,13 +559,13 @@ private fun VehicleShowcaseCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Autorenew,
-                            contentDescription = "Drag to rotate 3D vehicle",
+                            contentDescription = "Подиум трассы: ${track.displayName}",
                             tint = TurboCyan,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "3D ORBIT",
+                            text = track.displayName.uppercase(),
                             style = MaterialTheme.typography.labelSmall,
                             color = TurboCyan
                         )
@@ -511,6 +670,101 @@ private fun QuickTrackBar(
 }
 
 @Composable
+private fun TrackCalibrationBar(
+    data: GarageDashboardData,
+    autoCalibrate: Boolean,
+    onToggleAuto: () -> Unit,
+    onCalibrateNow: () -> Unit
+) {
+    val track = data.activeTrackType
+    val preview = remember(data.activeBuild, data.profile, track) {
+        TrackCalibration.calibrateForTrack(track, data.profile, data.activeBuild)
+    }
+    val accent = when {
+        !preview.changed -> FuelEmerald
+        autoCalibrate -> TurboCyan
+        else -> TrophyGold
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            color = AsphaltSurface,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                .clickable(onClick = onCalibrateNow)
+                .testTag("calibrate_track_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Автокалибровка под трассу",
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (!preview.changed) "Настроено • ${track.displayName}" else "Калибровка • ${track.displayName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${preview.wheelLabel} • ${preview.driveLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Surface(
+            color = if (autoCalibrate) FuelEmerald.copy(alpha = 0.18f) else AsphaltSurface,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .height(48.dp)
+                .border(
+                    1.dp,
+                    if (autoCalibrate) FuelEmerald else AsphaltBorder,
+                    RoundedCornerShape(12.dp)
+                )
+                .clickable(onClick = onToggleAuto)
+                .testTag("auto_calibrate_toggle")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = if (autoCalibrate) Icons.Rounded.CheckCircle else Icons.Rounded.Autorenew,
+                    contentDescription = "Авто перед стартом",
+                    tint = if (autoCalibrate) FuelEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (autoCalibrate) "АВТО" else "РУЧН.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (autoCalibrate) FuelEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MiniStatChip(label: String, value: String, color: Color) {
     Column(modifier = Modifier.padding(end = 6.dp)) {
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -610,8 +864,11 @@ private fun GarageTabBar(
 @Composable
 private fun GarageTabBody(
     data: GarageDashboardData,
+    dailyChallenge: DailyChallengeSpec,
     selectedTab: GarageTab,
     viewModel: GarageViewModel,
+    onStartDaily: () -> Unit,
+    onStartTournament: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (selectedTab) {
@@ -642,7 +899,10 @@ private fun GarageTabBody(
         )
         GarageTab.MISSIONS -> MissionsList(
             profile = data.profile,
+            dailyChallenge = dailyChallenge,
             onClaim = { mission -> viewModel.claimMission(mission) },
+            onStartDaily = onStartDaily,
+            onStartTournament = onStartTournament,
             modifier = modifier
         )
         GarageTab.HISTORY -> RunHistoryList(
@@ -886,7 +1146,27 @@ private fun CustomVehicleBuilder(
         }
 
         item {
-            BuilderSectionTitle("7. Цвет кузова (краска)")
+            BuilderSectionTitle("7. Спецгаджет (таран, прыжок, магнит)")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(GadgetModule.entries) { gadget ->
+                    val unlocked = gadget.unlockCost == 0L || "gadget:${gadget.id}" in profile.unlockedModules
+                    val equipped = build.gadgetId == gadget.id
+                    BuilderOptionCard(
+                        title = gadget.displayName,
+                        subtitle = gadget.tagline,
+                        unlocked = unlocked,
+                        equipped = equipped,
+                        cost = gadget.unlockCost,
+                        canAfford = profile.coins >= gadget.unlockCost,
+                        onClick = { viewModel.selectOrUnlockGadget(profile, build, gadget) },
+                        testTag = "builder_gadget_${gadget.id}"
+                    )
+                }
+            }
+        }
+
+        item {
+            BuilderSectionTitle("8. Цвет кузова (краска)")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -905,6 +1185,76 @@ private fun CustomVehicleBuilder(
                             )
                             .clickable { viewModel.updatePaint(build, hex) }
                             .testTag("paint_swatch_$label"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = label,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            BuilderSectionTitle("9. Цвет пламени выхлопа")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                EffectColorPalette.swatches.forEach { (hex, label) ->
+                    val selected = build.exhaustFlameHex.equals(hex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(parsePaintColor(hex))
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) Color.White else AsphaltBorder,
+                                shape = CircleShape
+                            )
+                            .clickable { viewModel.updateExhaustFlame(build, hex) }
+                            .testTag("flame_swatch_$label"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocalFireDepartment,
+                                contentDescription = label,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            BuilderSectionTitle("10. Неоновая подсветка днища")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                EffectColorPalette.swatches.forEach { (hex, label) ->
+                    val selected = build.neonGlowHex.equals(hex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(parsePaintColor(hex).copy(alpha = 0.85f))
+                            .border(
+                                width = if (selected) 3.dp else 1.5.dp,
+                                color = if (selected) Color.White else parsePaintColor(hex),
+                                shape = CircleShape
+                            )
+                            .clickable { viewModel.updateNeonGlow(build, hex) }
+                            .testTag("neon_swatch_$label"),
                         contentAlignment = Alignment.Center
                     ) {
                         if (selected) {
@@ -1280,14 +1630,157 @@ private fun TracksList(
 @Composable
 private fun MissionsList(
     profile: PlayerProfile,
+    dailyChallenge: DailyChallengeSpec,
     onClaim: (MissionType) -> Unit,
+    onStartDaily: () -> Unit,
+    onStartTournament: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val rank = DriverRank.forXp(profile.driverXp)
+    val nextRank = DriverRank.nextRank(profile.driverXp)
+    val dailyDone = profile.dailyCompletedKey == dailyChallenge.dayKey
+    val tournament = WeeklyTournamentData.currentTournament
+    val tournamentDone = tournament.id in profile.defeatedBosses
+    val playerTournamentBest = profile.bestDistanceFor(tournament.trackType)
+    val leaderboard = remember(playerTournamentBest) {
+        WeeklyTournamentData.buildLeaderboard(playerTournamentBest)
+    }
+
     LazyColumn(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 8.dp)
     ) {
+        item {
+            WeeklyTournamentCard(
+                tournament = tournament,
+                completed = tournamentDone,
+                playerBestMeters = playerTournamentBest,
+                leaderboard = leaderboard,
+                onStartTournament = onStartTournament
+            )
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = AsphaltCard),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.5.dp,
+                        if (dailyDone) FuelEmerald else TrophyGold,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .testTag("daily_challenge_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarToday,
+                                contentDescription = "Испытание дня",
+                                tint = if (dailyDone) FuelEmerald else TrophyGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "ИСПЫТАНИЕ ДНЯ • ${dailyChallenge.track.displayName.uppercase()}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (dailyDone) FuelEmerald else TrophyGold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${dailyChallenge.modifier.label}: ${dailyChallenge.modifier.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Цель: ${dailyChallenge.targetMeters}м • Награда +${formatNumber(dailyChallenge.rewardCoins)} монет и +350 XP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurboCyan
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = onStartDaily,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (dailyDone) FuelEmerald.copy(alpha = 0.25f) else TrophyGold,
+                            contentColor = if (dailyDone) FuelEmerald else AsphaltDeep
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("start_daily_card_button")
+                    ) {
+                        Text(
+                            text = if (dailyDone) "ПРОЙДЕНО" else "СТАРТ",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = AsphaltSurface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, TurboCyan.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ранг: ${rank.title} (${formatNumber(profile.driverXp)} XP)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TurboCyan
+                        )
+                        Text(
+                            text = "Серия x${profile.winStreak} • Сундуков: ${profile.chestsOpened}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TrophyGold
+                        )
+                    }
+                    if (nextRank != null) {
+                        val span = (nextRank.minXp - rank.minXp).coerceAtLeast(1L)
+                        val frac = ((profile.driverXp - rank.minXp).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            color = TurboCyan,
+                            trackColor = AsphaltCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "До ранга «${nextRank.title}»: ${formatNumber(nextRank.minXp - profile.driverXp)} XP (бонус серии побед до +50% монет)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         items(MissionType.entries) { mission ->
             val tier = profile.missionTier(mission)
             val target = mission.targetForTier(tier)
@@ -1398,6 +1891,134 @@ private fun MissionsList(
 }
 
 @Composable
+private fun WeeklyTournamentCard(
+    tournament: WeeklyTournamentSpec,
+    completed: Boolean,
+    playerBestMeters: Long,
+    leaderboard: List<WeeklyLeagueEntry>,
+    onStartTournament: () -> Unit
+) {
+    val accent = if (completed) FuelEmerald else Color(0xFFEC4899)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = AsphaltCard),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, accent, RoundedCornerShape(16.dp))
+            .testTag("weekly_tournament_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = "Еженедельный турнир",
+                            tint = TrophyGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ТУРНИР НЕДЕЛИ • ${tournament.title.uppercase()}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "${tournament.subtitle} (${tournament.trackType.displayName})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Ваш рекорд: ${formatNumber(playerBestMeters)}м / ${formatNumber(tournament.targetMeters)}м • Приз: +${formatNumber(tournament.rewardCoins)} монет и +${formatNumber(tournament.rewardXp)} XP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TurboCyan
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Button(
+                    onClick = onStartTournament,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (completed) FuelEmerald.copy(alpha = 0.25f) else accent,
+                        contentColor = if (completed) FuelEmerald else Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("start_tournament_button")
+                ) {
+                    Text(
+                        text = if (completed) "РЕКОРД" else "В ТУРНИР",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                color = AsphaltDeep.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AsphaltBorder, RoundedCornerShape(12.dp))
+                    .testTag("tournament_leaderboard_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Text(
+                        text = "ТАБЛИЦА ЛИГИ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TrophyGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    leaderboard.forEach { entry ->
+                        val rowColor = when {
+                            entry.isPlayer -> TurboCyan
+                            entry.rank == 1 -> TrophyGold
+                            else -> Color.White.copy(alpha = 0.85f)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "#${entry.rank} ${entry.driverName} (${entry.leagueTier})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = rowColor,
+                                fontWeight = if (entry.isPlayer) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${formatNumber(entry.distanceMeters)} м",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = rowColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RunHistoryList(
     runs: List<RaceRun>,
     modifier: Modifier = Modifier
@@ -1447,6 +2068,103 @@ private fun RunHistoryList(
                         Text("+${formatNumber(run.coinsCollected)} монет", style = MaterialTheme.typography.labelLarge, color = TrophyGold)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyChallengeMiniButton(
+    daily: DailyChallengeSpec,
+    completed: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (completed) FuelEmerald else TrophyGold
+    Surface(
+        color = AsphaltCard,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .height(52.dp)
+            .border(1.5.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("daily_challenge_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (completed) Icons.Rounded.CheckCircle else Icons.Rounded.CalendarToday,
+                contentDescription = "Испытание дня",
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (completed) "ДЕНЬ ВЫПОЛНЕН" else "ДЕНЬ • ${daily.track.displayName.uppercase()}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${daily.modifier.label} (${daily.targetMeters}м)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuelRaceMiniButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = AsphaltCard,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .height(52.dp)
+            .border(1.5.dp, SunsetOrange.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("duel_race_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.EmojiEvents,
+                contentDescription = "Дуэль 1 на 1",
+                tint = SunsetOrange,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Column {
+                Text(
+                    text = "ДУЭЛЬ 1v1",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SunsetOrange,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "ИИ +850",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TrophyGold,
+                    maxLines = 1
+                )
             }
         }
     }

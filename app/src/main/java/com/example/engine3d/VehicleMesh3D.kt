@@ -8,6 +8,7 @@ import com.example.data.BoostModule
 import com.example.data.ChassisType
 import com.example.data.CustomBuild
 import com.example.data.DriveMode
+import com.example.data.GadgetModule
 import com.example.data.SuspensionKit
 import com.example.data.WheelType
 import kotlin.math.PI
@@ -38,6 +39,7 @@ class Vehicle3DModel(val build: CustomBuild) {
     val aeroModule = AeroModule.fromId(build.aeroId)
     val suspensionKit = SuspensionKit.fromId(build.suspensionKitId)
     val boostModule = BoostModule.fromId(build.boostModId)
+    val gadgetModule = GadgetModule.fromId(build.gadgetId)
 
     private val paintColor = parsePaintColor(build.paintHex)
     private val paintDark = Color(
@@ -45,6 +47,8 @@ class Vehicle3DModel(val build: CustomBuild) {
         green = (paintColor.green * 0.65f).coerceIn(0f, 1f),
         blue = (paintColor.blue * 0.65f).coerceIn(0f, 1f)
     )
+    private val exhaustFlameColor = parsePaintColor(build.exhaustFlameHex, Color(0xFF00E5FF))
+    private val neonGlowColor = parsePaintColor(build.neonGlowHex, Color(0xFFA855F7))
     private val decalAccent = Color(0xFFF8FAFC)
     private val carbonBlack = Color(0xFF151B26)
     private val darkMetal = Color(0xFF232E42)
@@ -56,6 +60,7 @@ class Vehicle3DModel(val build: CustomBuild) {
     private val brakeGlowMesh = MeshBuffer()
     private val strutMesh = MeshBuffer()
     private val flameMesh = MeshBuffer()
+    private val underglowMesh = MeshBuffer()
     private val shadowMesh = MeshBuffer()
     private val headlightBeamMesh = MeshBuffer()
     private val antennaMesh = MeshBuffer()
@@ -93,6 +98,7 @@ class Vehicle3DModel(val build: CustomBuild) {
         buildBrakeGlowMesh()
         buildCoiloverStrutMesh()
         buildFlameMesh()
+        buildUnderglowMesh()
         buildShadowMesh()
         buildHeadlightBeams()
         buildAntennaMesh()
@@ -688,6 +694,48 @@ class Vehicle3DModel(val build: CustomBuild) {
                 chassisMesh.addCylinderZ(-halfW * 1.18f, 0.02f, 0f, 0.12f, 0.10f, 14, darkMetal, Color(0xFF00E5FF), 0.95f)
             }
         }
+
+        // Special Gadgets (Heavy Ram / Thruster Jump / Magnet Coil)
+        when (gadgetModule) {
+            GadgetModule.NONE -> Unit
+            GadgetModule.HEAVY_RAM -> {
+                val ramX = halfW * 1.04f
+                val ramW = if (chassisType.isSingleTrack) 0.42f else bodyDepth * 1.02f
+                chassisMesh.addRoundedBox(ramX, -h * 0.02f, 0f, 0.34f, h * 0.38f, ramW, 0.05f, Color(0xFF334155))
+                chassisMesh.addRoundedBox(ramX + 0.14f, -h * 0.06f, 0f, 0.16f, h * 0.24f, ramW * 1.04f, 0.04f, silverMetal)
+                val toothOffsets = if (chassisType.isSingleTrack) floatArrayOf(0f) else floatArrayOf(-ramW * 0.34f, 0f, ramW * 0.34f)
+                for (tz in toothOffsets) {
+                    chassisMesh.addRoundedBox(ramX + 0.21f, -h * 0.08f, tz, 0.12f, 0.10f, 0.10f, 0.02f, Color(0xFFFFC82C), 0.65f)
+                }
+            }
+            GadgetModule.THRUSTER_JUMP -> {
+                val thrZ = if (chassisType.isSingleTrack) floatArrayOf(0f) else floatArrayOf(-bodyDepth * 0.36f, bodyDepth * 0.36f)
+                for (tz in thrZ) {
+                    for (tx in floatArrayOf(-0.34f, 0.34f)) {
+                        chassisMesh.addCylinderY(tx, -h * 0.26f, tz, 0.09f, 0.12f, 0.22f, 10, darkMetal)
+                        chassisMesh.addSphere(tx, -h * 0.29f, tz, 0.08f, 0.06f, 0.08f, 4, 8, Color(0xFF00E5FF), 0.92f)
+                    }
+                }
+            }
+            GadgetModule.MAGNET_COIL -> {
+                val roofY = h * 0.88f
+                chassisMesh.addCylinderY(-0.08f, roofY, 0f, 0.14f, 0.14f, 0.10f, 12, carbonBlack)
+                chassisMesh.addTorusZ(-0.08f, roofY + 0.14f, 0f, 0.16f, 0.045f, 14, 8, Color(0xFFEF4444))
+                for (cz in floatArrayOf(-0.14f, 0.14f)) {
+                    chassisMesh.addSphere(-0.08f, roofY + 0.28f, cz, 0.06f, 0.06f, 0.06f, 4, 8, Color(0xFFFFC82C), 0.95f)
+                }
+            }
+            GadgetModule.REPAIR_DRONE, GadgetModule.LOOT_DRONE, GadgetModule.BOOST_DRONE -> {
+                val roofY = h * 0.92f
+                val droneColor = when (gadgetModule) {
+                    GadgetModule.REPAIR_DRONE -> Color(0xFF1FE074)
+                    GadgetModule.LOOT_DRONE -> Color(0xFFFFC82C)
+                    else -> Color(0xFF00E5FF)
+                }
+                chassisMesh.addCylinderY(0f, roofY, 0f, 0.12f, 0.12f, 0.08f, 12, carbonBlack)
+                chassisMesh.addSphere(0f, roofY + 0.16f, 0f, 0.14f, 0.14f, 0.14f, 6, 12, droneColor, 0.95f)
+            }
+        }
     }
 
     private fun addFenderArch(
@@ -887,23 +935,62 @@ class Vehicle3DModel(val build: CustomBuild) {
         val startX = -chassisType.chassisWidth * 0.55f
         flameMesh.addLoftCylinderX(
             slices = listOf(
-                MeshBuffer.CylinderSliceX(startX - 1.05f, 0.02f, 0.02f, 0.02f),
-                MeshBuffer.CylinderSliceX(startX - 0.55f, 0.02f, 0.14f, 0.14f),
-                MeshBuffer.CylinderSliceX(startX - 0.06f, 0.02f, 0.11f, 0.11f)
+                MeshBuffer.CylinderSliceX(startX - 1.22f, 0.02f, 0.02f, 0.02f),
+                MeshBuffer.CylinderSliceX(startX - 0.62f, 0.02f, 0.16f, 0.16f),
+                MeshBuffer.CylinderSliceX(startX - 0.05f, 0.02f, 0.12f, 0.12f)
             ),
             segments = 10,
-            color = Color(0xFF00E5FF),
+            color = exhaustFlameColor,
             emissive = 1.0f
+        )
+        val innerCore = Color(
+            red = (exhaustFlameColor.red * 0.35f + 0.65f).coerceIn(0f, 1f),
+            green = (exhaustFlameColor.green * 0.35f + 0.65f).coerceIn(0f, 1f),
+            blue = (exhaustFlameColor.blue * 0.35f + 0.65f).coerceIn(0f, 1f)
         )
         flameMesh.addLoftCylinderX(
             slices = listOf(
-                MeshBuffer.CylinderSliceX(startX - 0.62f, 0.02f, 0.01f, 0.01f),
-                MeshBuffer.CylinderSliceX(startX - 0.12f, 0.02f, 0.07f, 0.07f)
+                MeshBuffer.CylinderSliceX(startX - 0.72f, 0.02f, 0.01f, 0.01f),
+                MeshBuffer.CylinderSliceX(startX - 0.10f, 0.02f, 0.08f, 0.08f)
             ),
             segments = 8,
-            color = Color.White,
+            color = innerCore,
             emissive = 1.0f
         )
+    }
+
+    private fun buildUnderglowMesh() {
+        underglowMesh.clear()
+        val halfW = chassisType.chassisWidth * 0.44f
+        val zHalf = (bodyDepth * 0.54f).coerceAtLeast(0.32f)
+        val yStrip = -chassisType.chassisHeight * 0.24f
+        // Side neon light tubes tucked beneath the rocker panels
+        if (!chassisType.isSingleTrack) {
+            underglowMesh.addRoundedBox(0f, yStrip, zHalf * 0.88f, halfW * 1.68f, 0.045f, 0.055f, 0.015f, neonGlowColor, emissive = 1.0f)
+            underglowMesh.addRoundedBox(0f, yStrip, -zHalf * 0.88f, halfW * 1.68f, 0.045f, 0.055f, 0.015f, neonGlowColor, emissive = 1.0f)
+        } else {
+            underglowMesh.addRoundedBox(0f, yStrip, 0f, halfW * 1.45f, 0.045f, 0.09f, 0.015f, neonGlowColor, emissive = 1.0f)
+        }
+        // Soft downward radial ground halo plane beneath chassis
+        val r = neonGlowColor.red; val g = neonGlowColor.green; val b = neonGlowColor.blue
+        val yHalo = yStrip - 0.12f
+        val haloW = chassisType.chassisWidth * 0.62f
+        val haloZ = maxOf(0.85f, wheelTrackZ * 1.45f)
+        underglowMesh.addVertex(-haloW, yHalo, -haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(haloW, yHalo, -haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(0f, yHalo, 0f, 0f, 1f, 0f, r, g, b, 0.88f)
+
+        underglowMesh.addVertex(haloW, yHalo, -haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(haloW, yHalo, haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(0f, yHalo, 0f, 0f, 1f, 0f, r, g, b, 0.88f)
+
+        underglowMesh.addVertex(haloW, yHalo, haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(-haloW, yHalo, haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(0f, yHalo, 0f, 0f, 1f, 0f, r, g, b, 0.88f)
+
+        underglowMesh.addVertex(-haloW, yHalo, haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(-haloW, yHalo, -haloZ, 0f, 1f, 0f, r, g, b, 0.0f)
+        underglowMesh.addVertex(0f, yHalo, 0f, 0f, 1f, 0f, r, g, b, 0.88f)
     }
 
     private fun buildShadowMesh() {
@@ -1108,15 +1195,32 @@ class Vehicle3DModel(val build: CustomBuild) {
             uploadAndDraw(shader, matrix, antennaMesh)
         }
 
-        // 2. Animated Nitro Jet Flame
+        // 2. Neon Underglow Kit + Animated Nitro Jet Flame
+        shader.setMaterialMode(ShaderProgram.MAT_EFFECT)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+
+        val underglowPulse = (0.70f + 0.16f * sin(timeSec * 4.5f)).coerceIn(0.4f, 0.95f)
+        GLES20.glUniform1f(shader.uAlpha, underglowPulse)
+        Matrix.setIdentityM(matrix.model, 0)
+        Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+        Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+        uploadAndDraw(shader, matrix, underglowMesh)
+
         if (isNitroActive) {
             val pulse = 0.85f + 0.35f * sin(timeSec * 38f)
+            GLES20.glUniform1f(shader.uAlpha, 0.92f)
             Matrix.setIdentityM(matrix.model, 0)
             Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
             Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
             Matrix.scaleM(matrix.model, 0, pulse, 0.9f + pulse * 0.15f, 1f)
             uploadAndDraw(shader, matrix, flameMesh)
         }
+        GLES20.glDepthMask(true)
+        GLES20.glUniform1f(shader.uAlpha, 1.0f)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        shader.setMaterialMode(ShaderProgram.MAT_VEHICLE)
 
         // 3. 3D Wheels + Glowing Brake Disc Rotors when Braking
         val wheelZOffsets = if (chassisType.isSingleTrack) floatArrayOf(0f) else floatArrayOf(-wheelTrackZ, wheelTrackZ)
@@ -1190,6 +1294,49 @@ class Vehicle3DModel(val build: CustomBuild) {
         }
 
         GLES20.glUniform1f(shader.uDirtFactor, 0f)
+        shader.setMaterialMode(ShaderProgram.MAT_TERRAIN)
+    }
+
+    fun drawGhost(
+        shader: ShaderProgram,
+        matrix: MatrixStack,
+        chassisX: Float,
+        chassisY: Float,
+        angleRad: Float,
+        timeSec: Float
+    ) {
+        val angleDeg = angleRad * (180f / PI.toFloat())
+        val cosA = cos(angleRad)
+        val sinA = sin(angleRad)
+        val halfWB = chassisType.wheelBase * 0.5f
+        val wheelOffsetY = -suspensionKit.travelMeters * 0.85f
+        val rearWX = chassisX + (-halfWB) * cosA - wheelOffsetY * sinA
+        val rearWY = chassisY + (-halfWB) * sinA + wheelOffsetY * cosA
+        val frontWX = chassisX + halfWB * cosA - wheelOffsetY * sinA
+        val frontWY = chassisY + halfWB * sinA + wheelOffsetY * cosA
+        val wheelDeg = -(chassisX * 42f)
+
+        shader.setMaterialMode(ShaderProgram.MAT_VEHICLE)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform1f(shader.uDirtFactor, 0f)
+        GLES20.glUniform1f(shader.uAlpha, 0.34f + 0.08f * sin(timeSec * 5f))
+
+        Matrix.setIdentityM(matrix.model, 0)
+        Matrix.translateM(matrix.model, 0, chassisX, chassisY, 0f)
+        Matrix.rotateM(matrix.model, 0, angleDeg, 0f, 0f, 1f)
+        uploadAndDraw(shader, matrix, chassisMesh)
+
+        val wheelZOffsets = if (chassisType.isSingleTrack) floatArrayOf(0f) else floatArrayOf(-wheelTrackZ, wheelTrackZ)
+        for (zSide in wheelZOffsets) {
+            drawWheelAt(shader, matrix, rearWX, rearWY, zSide, wheelDeg)
+            drawWheelAt(shader, matrix, frontWX, frontWY, zSide, wheelDeg)
+        }
+
+        GLES20.glDepthMask(true)
+        GLES20.glUniform1f(shader.uAlpha, 1.0f)
+        GLES20.glDisable(GLES20.GL_BLEND)
         shader.setMaterialMode(ShaderProgram.MAT_TERRAIN)
     }
 
